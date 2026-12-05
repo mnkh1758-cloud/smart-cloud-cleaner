@@ -386,9 +386,9 @@ test('G06-E: easy UI exposes Googleドライブ + 比べる; no delete/migrate',
   assert.match(easy, /\/api\/compare\/cross/);
 });
 
-test('G06: realOrganize stays disabled; phase GOAL-06', () => {
+test('G06: realOrganize stays disabled; phase GOAL-06+', () => {
   assert.equal(config.realOrganizeEnabled, false);
-  assert.equal(config.phase, 'GOAL-06');
+  assert.match(config.phase, /^GOAL-06/);
   // Windows packaging scripts exist but this slice must not modify them
   assert.ok(fs.existsSync(path.join(config.appRoot, 'scripts', 'launch.ps1')));
   assert.ok(

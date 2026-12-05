@@ -217,6 +217,10 @@ export function verifyConsentForSelection(consentId, selection = {}) {
   return { ok: true, consent: session };
 }
 
+export function clearConsent(consentId) {
+  if (consentId) sessions.delete(String(consentId));
+}
+
 export function clearAllConsents() {
   sessions.clear();
 }

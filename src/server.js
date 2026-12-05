@@ -30,6 +30,10 @@ import {
   createCsrfGuard,
 } from './safety/httpGuard.js';
 import { gateContentAnalysis, criticalSafetyAllowsAnalysis } from './safety/analysisGate.js';
+import {
+  readSafetyStatus,
+  verifyArtificialReadSafety,
+} from './safety/readOnlyPath.js';
 import { buildL1Groups, listL1Groups } from './duplicates/l1.js';
 import {
   buildExactHashGroups,
@@ -110,6 +114,19 @@ app.get('/api/health', (_req, res) => {
     realOrganizeEnabled: false,
     installMode: process.env.SCC_INSTALL_MODE === '1',
   });
+});
+
+app.get('/api/read-safety/status', (_req, res) => {
+  res.json({ ok: true, ...readSafetyStatus() });
+});
+
+app.post('/api/read-safety/verify-artificial', requireCsrf, async (_req, res) => {
+  try {
+    const result = await verifyArtificialReadSafety();
+    res.status(result.ok ? 200 : 500).json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: String(err.message || err) });
+  }
 });
 
 app.get('/api/modes', (_req, res) => {
