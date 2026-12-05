@@ -3,35 +3,42 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Smart Cloud Cleaner</title>
+  <title>Smart Cleaner</title>
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
   <div class="page">
     <header class="hero">
-      <p class="eyebrow">localhost のみ · SCC-02</p>
-      <h1>Smart Cloud Cleaner</h1>
-      <p class="lede">重複判定＋人工 BMP 画像類似（testdata のみ）。削除・改名・実 OneDrive 内容解析はしません。起動だけでは調査を開始しません。</p>
+      <p class="eyebrow">localhost のみ · GOAL-01</p>
+      <h1>Smart Cleaner</h1>
+      <p class="lede">重複判定＋画像類似（BMP/JPEG/PNG/WebP・testdata のみ）＋模擬Web参照保護。削除・改名・実 OneDrive 内容解析はしません。起動だけでは調査を開始しません。</p>
     </header>
 
     <section class="panel" id="status-panel">
       <h2>ダッシュボード</h2>
       <div class="grid" id="summary-grid">読み込み中…</div>
       <div class="actions">
-        <button type="button" id="btn-scan" class="primary">OneDrive メタデータスキャン</button>
+        <button type="button" id="btn-engine" class="primary">testdata エンジン一括実行</button>
+        <button type="button" id="btn-scan" class="secondary">OneDrive メタデータスキャン</button>
         <button type="button" id="btn-scan-test" class="secondary">テストデータスキャン</button>
         <button type="button" id="btn-l1" class="secondary">L1 候補生成</button>
         <button type="button" id="btn-sha" class="secondary">testdata SHA-256</button>
         <button type="button" id="btn-image" class="secondary">testdata 画像類似</button>
+        <button type="button" id="btn-mock-web" class="secondary">模擬Web参照保護</button>
         <button type="button" id="btn-report" class="secondary">容量レポート保存</button>
         <span id="scan-state" class="muted"></span>
       </div>
-      <p class="note">実 OneDrive は属性のみ。SHA-256 / 画像解析は専用 testdata の人工データのみ許可されます。</p>
+      <p class="note">実 OneDrive は属性のみ。SHA-256 / 画像解析 / 参照保護抽出は専用 testdata（模擬Web含む）のみ許可されます。</p>
     </section>
 
     <section class="panel">
       <h2>安全性</h2>
       <ul id="safety-list" class="checks"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>容量（分離表示）</h2>
+      <div class="grid" id="capacity-grid">未計算</div>
     </section>
 
     <section class="panel">

@@ -3,8 +3,17 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { getDb, audit } from '../db.js';
 import { assertWritablePath } from '../safety/pathPolicy.js';
-import { listProtectRules } from '../protect/registry.js';
+import { listProtectRules, isProtectedPath } from '../protect/registry.js';
+import {
+  confidenceBucket,
+  reclaimableBytesForGroup,
+  summarizeJudgment,
+} from '../duplicates/confidence.js';
 
+/**
+ * Capacity report with separated buckets (GOAL 01-D):
+ * logical / on-disk / online-only / protected / reclaimable by confidence.
+ */
 export function buildCapacityReport(scanRunId) {
   const db = getDb();
   const run = db.prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId);
@@ -21,6 +30,18 @@ export function buildCapacityReport(scanRunId) {
     )
     .all(scanRunId);
 
+  const totalsRow = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN is_dir=0 THEN logical_size ELSE 0 END), 0) AS logical_bytes,
+         COALESCE(SUM(CASE WHEN is_dir=0 THEN on_disk_size ELSE 0 END), 0) AS on_disk_bytes,
+         COALESCE(SUM(CASE WHEN is_dir=0 AND locality='online_only' THEN logical_size ELSE 0 END), 0) AS online_only_logical_bytes,
+         COALESCE(SUM(CASE WHEN is_dir=0 AND locality='local' THEN logical_size ELSE 0 END), 0) AS local_logical_bytes,
+         COALESCE(SUM(CASE WHEN is_dir=0 AND locality='local' THEN on_disk_size ELSE 0 END), 0) AS local_on_disk_bytes
+       FROM files WHERE scan_run_id = ?`,
+    )
+    .get(scanRunId);
+
   const topFolders = db
     .prepare(
       `SELECT parent_path AS folder,
@@ -34,21 +55,61 @@ export function buildCapacityReport(scanRunId) {
     )
     .all(scanRunId);
 
+  const files = db
+    .prepare(
+      `SELECT path, logical_size, is_dir FROM files WHERE scan_run_id = ? AND is_dir = 0`,
+    )
+    .all(scanRunId);
+
+  let protectedLogicalBytes = 0;
+  let protectedFileCount = 0;
+  for (const f of files) {
+    if (isProtectedPath(f.path).protected) {
+      protectedLogicalBytes += Number(f.logical_size) || 0;
+      protectedFileCount += 1;
+    }
+  }
+
+  const groups = db
+    .prepare(`SELECT * FROM duplicate_groups WHERE scan_run_id = ?`)
+    .all(scanRunId);
+  const membersStmt = db.prepare(
+    `SELECT * FROM duplicate_members WHERE group_id = ?`,
+  );
+  const groupsWithMembers = groups.map((group) => ({
+    group,
+    members: membersStmt.all(group.id),
+  }));
+
+  const judgment = summarizeJudgment(groupsWithMembers);
+
   const dupSummary = db
     .prepare(
-      `SELECT level,
+      `SELECT level, confidence,
               COUNT(*) AS group_count,
               COALESCE(SUM(potential_bytes), 0) AS potential_bytes
        FROM duplicate_groups WHERE scan_run_id = ?
-       GROUP BY level`,
+       GROUP BY level, confidence`,
     )
     .all(scanRunId);
+
+  // Recompute potential excluding protected (authoritative for separated reclaimable)
+  const reclaimableSeparated = {
+    exact: judgment.exact.reclaimableBytes,
+    similar: judgment.similar.reclaimableBytes,
+    suspect: judgment.suspect.reclaimableBytes,
+    total:
+      judgment.exact.reclaimableBytes +
+      judgment.similar.reclaimableBytes +
+      judgment.suspect.reclaimableBytes,
+  };
 
   const protectCount = listProtectRules().length;
 
   const report = {
     generatedAt: new Date().toISOString(),
     phase: config.phase,
+    appName: config.appName,
     scanRun: {
       id: run.id,
       provider: run.provider,
@@ -58,13 +119,26 @@ export function buildCapacityReport(scanRunId) {
       file_count: run.file_count,
       dir_count: run.dir_count,
     },
+    capacitySeparated: {
+      logicalBytes: Number(totalsRow.logical_bytes) || 0,
+      onDiskBytes: Number(totalsRow.on_disk_bytes) || 0,
+      localLogicalBytes: Number(totalsRow.local_logical_bytes) || 0,
+      localOnDiskBytes: Number(totalsRow.local_on_disk_bytes) || 0,
+      onlineOnlyLogicalBytes: Number(totalsRow.online_only_logical_bytes) || 0,
+      protectedLogicalBytes,
+      protectedFileCount,
+      reclaimable: reclaimableSeparated,
+    },
     byLocality,
     topFolders,
     duplicatePotential: dupSummary,
+    judgmentSummary: judgment,
     protectRuleCount: protectCount,
     notes: [
-      '容量は論理サイズ中心。オンライン専用は内容未読のため削減見込みに含めない。',
-      'L1 は疑い、L3 は専用テストデータの SHA-256 一致のみ。',
+      '容量は論理／オンディスク／オンライン専用／保護／削減見込みを分離表示。',
+      '削減見込みは保護メンバーを除外した値（1本残し）。',
+      'オンライン専用は内容未読のため削減見込みに含めない。',
+      'L1=疑い、L3=SHA-256完全一致、L4=画像 exact/similar。',
       '削除・移動は未実施。',
     ],
   };
@@ -82,3 +156,5 @@ export function writeCapacityReport(scanRunId) {
   audit('capacity_report_written', { scanRunId, file: abs });
   return { report, file: abs };
 }
+
+export { confidenceBucket, reclaimableBytesForGroup };

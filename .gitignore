@@ -12,5 +12,8 @@ reports/*.json
 # keep testdata structure; ignore generated fixtures / accidental large blobs
 testdata/**/*.bin
 testdata/**/*.zip
-testdata/images/*.bmp
+testdata/images/*
 testdata/duplicates/**
+testdata/mock-web/**
+!testdata/images/.gitkeep
+!testdata/mock-web/.gitkeep

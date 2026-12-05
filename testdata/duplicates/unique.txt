@@ -1,1 +1,1 @@
-SCC-01 different payload
+GOAL01 different payload

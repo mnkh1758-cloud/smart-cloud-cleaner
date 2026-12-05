@@ -2,17 +2,29 @@ import { getDb, audit } from '../db.js';
 import { analyzeImageFile, imageAnalysisAllowedForPath } from '../image/analyze.js';
 import { hammingHex64 } from '../image/ahash.js';
 import { isProtectedPath } from '../protect/registry.js';
+import { reclaimableBytesForGroup } from './confidence.js';
 
 /** Default Hamming distance threshold for 64-bit aHash (similar cluster). */
 export const DEFAULT_AHASH_THRESHOLD = 5;
 
+/** Max relative dimension difference for similar (not exact) matches. */
+export const DEFAULT_DIM_TOLERANCE = 0.1;
+
+function dimsCompatible(a, b, tolerance) {
+  if (!a.width || !a.height || !b.width || !b.height) return false;
+  const wr = Math.abs(a.width - b.width) / Math.max(a.width, b.width);
+  const hr = Math.abs(a.height - b.height) / Math.max(a.height, b.height);
+  return wr <= tolerance && hr <= tolerance;
+}
+
 /**
- * Analyze BMP images under testdata for a scan, store fingerprints, build L4 groups.
+ * Analyze images under testdata for a scan, store fingerprints, build L4 groups.
  * - Exact pixel SHA match → confidence "image_exact"
- * - aHash hamming ≤ threshold → confidence "image_similar"
+ * - aHash hamming ≤ threshold + same color bucket + similar dims → "image_similar"
  */
-export function buildImageSimilarGroups(scanRunId, options = {}) {
+export async function buildImageSimilarGroups(scanRunId, options = {}) {
   const threshold = Number(options.threshold ?? DEFAULT_AHASH_THRESHOLD);
+  const dimTol = Number(options.dimTolerance ?? DEFAULT_DIM_TOLERANCE);
   const db = getDb();
   const files = db
     .prepare(
@@ -23,11 +35,17 @@ export function buildImageSimilarGroups(scanRunId, options = {}) {
     .all(scanRunId);
 
   const eligible = files.filter((f) => imageAnalysisAllowedForPath(f.path));
-  const skipped = files.length - eligible.length;
   const analyzed = [];
-
+  let decodeFailed = 0;
   for (const f of eligible) {
-    const info = analyzeImageFile(f.path);
+    let info;
+    try {
+      info = await analyzeImageFile(f.path);
+    } catch {
+      // Non-image payloads that happen to use image extensions (e.g. text .jpg fixtures)
+      decodeFailed += 1;
+      continue;
+    }
     analyzed.push({ ...f, ...info });
     db.prepare(
       `UPDATE files SET
@@ -44,7 +62,6 @@ export function buildImageSimilarGroups(scanRunId, options = {}) {
     );
   }
 
-  // Union-find over exact pixel OR similar aHash
   const parent = new Map();
   const find = (id) => {
     let p = parent.get(id) ?? id;
@@ -67,9 +84,9 @@ export function buildImageSimilarGroups(scanRunId, options = {}) {
         union(a.id, b.id);
         continue;
       }
-      // Same coarse color + close aHash (avoids flat-hash collisions across hues)
       if (
         a.colorBucket === b.colorBucket &&
+        dimsCompatible(a, b, dimTol) &&
         hammingHex64(a.ahash, b.ahash) <= threshold
       ) {
         union(a.id, b.id);
@@ -116,7 +133,17 @@ export function buildImageSimilarGroups(scanRunId, options = {}) {
         ? `pix:${members[0].pixelSha256}`
         : `ahash:${members.map((m) => m.ahash).sort()[0]}`;
       const size = Number(members[0].logical_size) || 0;
-      const potential = size * (members.length - 1);
+      const memberRows = members.map((m) => {
+        const prot = isProtectedPath(m.path);
+        return {
+          ...m,
+          protected: prot.protected ? 1 : 0,
+        };
+      });
+      const potential = reclaimableBytesForGroup(
+        { logical_size: size },
+        memberRows,
+      );
       const g = insertGroup.run(
         scanRunId,
         key,
@@ -127,28 +154,37 @@ export function buildImageSimilarGroups(scanRunId, options = {}) {
         new Date().toISOString(),
       );
       const groupId = Number(g.lastInsertRowid);
-      for (const m of members) {
-        const prot = isProtectedPath(m.path);
+      for (const m of memberRows) {
         insertMember.run(
           groupId,
           m.id,
           m.path,
           m.name,
-          prot.protected ? 1 : 0,
+          m.protected,
           m.pixelSha256,
         );
       }
       groupCount += 1;
     }
     db.exec('COMMIT');
+    const skipped = files.length - analyzed.length;
     audit('l4_image_build', {
       scanRunId,
       groupCount,
       analyzed: analyzed.length,
       skipped,
+      decodeFailed,
       threshold,
+      dimTol,
     });
-    return { groupCount, analyzed: analyzed.length, skipped, threshold };
+    return {
+      groupCount,
+      analyzed: analyzed.length,
+      skipped,
+      decodeFailed,
+      threshold,
+      dimTol,
+    };
   } catch (err) {
     try {
       db.exec('ROLLBACK');

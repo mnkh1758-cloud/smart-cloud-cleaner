@@ -1,4 +1,4 @@
-# 安全ルール（SCC-02）
+# 安全ルール（GOAL-01 / Smart Cleaner）
 
 ## 許可されていること
 
@@ -7,9 +7,10 @@
 - ファイル名正規化キー生成（実改名なし）
 - L1 重複候補（サイズ + 正規化名）の DB 生成
 - **専用 `testdata/` 配下のみ** SHA-256
-- **専用 `testdata/` 人工 BMP のみ** 画像メタ・ピクセル SHA・aHash（L4）
+- **専用 `testdata/` 人工画像のみ** BMP/JPEG/PNG/WebP のメタ・ピクセル SHA・aHash（L4）
+- **専用 `testdata/mock-web` のみ** HTML/CSS 参照抽出と保護登録
 - 保護対象パスの手動登録
-- 容量集計レポートの `reports/` 書き出し
+- 容量集計レポート（論理／オンディスク／保護／削減見込み分離）の `reports/` 書き出し
 - SQLite への索引書き込み（作業フォルダ内のみ）
 - `http://127.0.0.1:8787` の日本語管理画面
 
@@ -18,11 +19,13 @@
 - 起動時の自動調査開始（`AUTO_SCAN_ON_START = false`）
 - 実 OneDrive ファイルへの `fs.readFile` / `createReadStream` / ハッシュ / 画像解析
 - 個人・業務の実画像の解析
+- 実ホームページ／他プロジェクトの参照抽出・改変
 - 削除・移動・改名・上書き
 - Google API 呼び出し
 - `0.0.0.0` や LAN IP への bind
 - 作業フォルダ外への書き込み
 - 有料・外部通信ライブラリの無断導入
+- 重大安全チェックリストの固定 `true`
 
 ## オンライン専用の扱い（強化）
 
@@ -38,12 +41,18 @@
 
 書き込み許可ルート: `data/` / `logs/` / `reports/` / `testdata/` のみ。
 
-## 画像解析（SCC-02）
+## 画像解析（GOAL-01）
 
-- 形式: 人工 24-bit BMP のみ（純 JS、新規依存なし）
+- 形式: 人工 BMP（純 JS）＋ JPEG/PNG/WebP（sharp・無料ローカル OSS）
 - ゲート: `assertImageAnalysisAllowed`（testdata 以外は拒否）
-- 類似: aHash + Hamming 距離（既定閾値 5）
+- 類似: aHash + 色バケット + 寸法許容 + Hamming 距離（既定閾値 5）
+
+## 模擬Web参照保護
+
+- 対象: `testdata/mock-web` のみ
+- 抽出: `src` / `href` / `url(...)`
+- ルート外への相対パス脱出は保護対象にしない（missing）
 
 ## 監査
 
-スキャン開始・完了・L1/L3/L4 生成・保護登録・レポート保存・破壊操作拒否は `audit_log` に残す。
+スキャン開始・完了・L1/L3/L4 生成・保護登録・レポート保存・破壊操作拒否・エンジン実行は `audit_log` に残す。

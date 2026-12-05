@@ -17,6 +17,7 @@ import {
   classifyScanRoot,
 } from './safety/pathPolicy.js';
 import { criticalSafetyChecklist } from './safety/criticalSafety.js';
+import { blockDestructiveAction } from './safety/forbiddenActions.js';
 import { buildL1Groups, listL1Groups } from './duplicates/l1.js';
 import { buildExactHashGroups, listExactGroups } from './duplicates/exact.js';
 import {
@@ -28,7 +29,13 @@ import {
   listProtectRules,
   removeProtectRule,
 } from './protect/registry.js';
+import {
+  applyMockWebProtection,
+  scanMockWebReferences,
+} from './protect/webRefs.js';
 import { buildCapacityReport, writeCapacityReport } from './report/capacity.js';
+import { runTestdataEngine } from './engine/pipeline.js';
+import { supportedImageExts } from './image/analyze.js';
 
 ensureAppDirs();
 getDb();
@@ -96,11 +103,13 @@ app.get('/api/dashboard', (_req, res) => {
   res.json({
     csrfToken,
     phase: config.phase,
+    appName: config.appName,
     safety: {
       bind: '127.0.0.1 only',
       contentRead: false,
       hashing: 'testdata-only',
-      imageAnalysis: 'testdata-artificial-bmp-only',
+      imageAnalysis: 'testdata-only',
+      imageFormats: supportedImageExts(),
       deleteMoveRename: false,
       google: false,
       autoScanOnStart: AUTO_SCAN_ON_START,
@@ -141,9 +150,6 @@ app.post('/api/scan', requireCsrf, async (req, res) => {
       const root = req.body?.root;
       if (!root) return res.status(400).json({ error: 'root が必要です' });
       const classified = classifyScanRoot(root);
-      if (classified.kind === 'onedrive') {
-        // Allow metadata-only under OneDrive via explicit local_folder path
-      }
       audit('api_scan_local_requested', { by: 'ui', root: classified.abs });
       const result = await runScan({
         target: classified.kind === 'testdata' ? 'testdata' : 'local_folder',
@@ -182,7 +188,6 @@ app.post('/api/duplicates/sha256', requireCsrf, async (req, res) => {
     const scanRunId = Number(req.body?.scanRunId) || getLatestScanSummary()?.id;
     if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
     const run = getLatestScanSummary();
-    // Prefer explicit id's root
     const row = getDb().prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId) || run;
     if (!row) return res.status(400).json({ error: 'スキャンがありません' });
     const classified = classifyScanRoot(row.root_path);
@@ -223,6 +228,29 @@ app.delete('/api/protect/:id', requireCsrf, (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/protect/mock-web', (_req, res) => {
+  try {
+    const scan = scanMockWebReferences();
+    res.json({ ok: true, scan });
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/protect/mock-web', requireCsrf, (_req, res) => {
+  try {
+    const result = applyMockWebProtection();
+    res.json({
+      ok: true,
+      added: result.added.length,
+      refs: result.scan.protectedPaths.length,
+      missing: result.scan.missing,
+    });
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || err) });
+  }
+});
+
 app.get('/api/report/capacity', (req, res) => {
   try {
     const scanRunId = Number(req.query.scanRunId) || getLatestScanSummary()?.id;
@@ -245,7 +273,7 @@ app.post('/api/report/capacity', requireCsrf, (req, res) => {
   }
 });
 
-app.post('/api/duplicates/image', requireCsrf, (req, res) => {
+app.post('/api/duplicates/image', requireCsrf, async (req, res) => {
   try {
     const scanRunId = Number(req.body?.scanRunId) || getLatestScanSummary()?.id;
     if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
@@ -259,7 +287,7 @@ app.post('/api/duplicates/image', requireCsrf, (req, res) => {
         error: '画像解析は専用テストデータスキャンに対してのみ許可されています',
       });
     }
-    const built = buildImageSimilarGroups(scanRunId, {
+    const built = await buildImageSimilarGroups(scanRunId, {
       threshold: req.body?.threshold,
     });
     const groups = listImageSimilarGroups(scanRunId, 50);
@@ -269,11 +297,28 @@ app.post('/api/duplicates/image', requireCsrf, (req, res) => {
   }
 });
 
+app.post('/api/engine/run', requireCsrf, async (req, res) => {
+  if (isScanning()) {
+    return res.status(409).json({ error: 'スキャン実行中です' });
+  }
+  try {
+    audit('api_engine_run', { by: 'ui' });
+    const result = await runTestdataEngine({
+      maxEntries: Number(req.body?.maxEntries) || 50000,
+      threshold: req.body?.threshold,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
 app.post('/api/forbidden-actions/:action', requireCsrf, (req, res) => {
-  const action = req.params.action;
-  audit('blocked_action', { action });
-  res.status(403).json({
-    error: `SCC-02 では「${action}」は禁止されています`,
+  const blocked = blockDestructiveAction(req.params.action);
+  audit('blocked_action', { action: blocked.action });
+  res.status(blocked.status).json({
+    error: blocked.error,
+    blocked: true,
   });
 });
 

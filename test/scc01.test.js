@@ -83,7 +83,7 @@ test('B: write / content gates', () => {
 });
 
 test('A-J pipeline on dedicated testdata', async () => {
-  const seeded = seedFixtures();
+  const seeded = await seedFixtures();
   assert.ok(fs.existsSync(seeded.root));
   assert.doesNotThrow(() => assertContentReadAllowed(seeded.files[0]));
 
@@ -118,12 +118,14 @@ test('A-J pipeline on dedicated testdata', async () => {
   const report = buildCapacityReport(result.scanRunId);
   assert.equal(report.scanRun.id, result.scanRunId);
   assert.ok(Array.isArray(report.byLocality));
+  assert.ok(report.capacitySeparated);
+  assert.ok(typeof report.capacitySeparated.logicalBytes === 'number');
 
   removeProtectRule(rule.id);
 });
 
 test('I: LocalFolderProvider is separated from OneDrive', async () => {
-  seedFixtures();
+  await seedFixtures();
   const p = new LocalFolderProvider(config.testDataDir);
   assert.equal(p.id, 'testdata');
   assert.equal(p.detectRoot().exists, true);

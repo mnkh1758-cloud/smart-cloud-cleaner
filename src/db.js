@@ -152,7 +152,7 @@ function migrate(database) {
       `INSERT INTO meta(key, value) VALUES(?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
     )
-    .run('schema_version', '3');
+    .run('schema_version', '4');
   database
     .prepare(
       `INSERT INTO meta(key, value) VALUES(?, ?)
