@@ -23,7 +23,8 @@ export async function analyzeImageFile(filePath) {
     );
   }
   const buf = fs.readFileSync(abs);
-  const { width, height, bpp, rgb, format } = await decodeImageBuffer(buf, abs);
+  const decoded = await decodeImageBuffer(buf, abs);
+  const { width, height, bpp, rgb, format } = decoded;
   const pixelSha256 = crypto.createHash('sha256').update(rgb).digest('hex');
   const fp = imageFingerprint(rgb, width, height);
   return {
@@ -36,6 +37,10 @@ export async function analyzeImageFile(filePath) {
     ahash: fp.ahash,
     colorBucket: fp.colorBucket,
     byteSha256: crypto.createHash('sha256').update(buf).digest('hex'),
+    hasAlpha: Boolean(decoded.hasAlpha),
+    exifBytes: Number(decoded.exifBytes) || 0,
+    exifOverLimit: Boolean(decoded.exifOverLimit),
+    skipSimilar: Boolean(decoded.skipSimilar),
   };
 }
 

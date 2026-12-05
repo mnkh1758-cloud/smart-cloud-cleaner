@@ -1,40 +1,45 @@
-# Smart Cleaner
+# Smart Cleaner（かんたん写真・ファイル整理）
 
-（旧称 Smart Cloud Cleaner）
-
-Windows 上の重複判定エンジン、人工画像類似（BMP/JPEG/PNG/WebP・testdata のみ）、模擬Web参照保護、localhost 日本語管理画面（GOAL-01）。
+Windows ローカルの重複整理アプリ。GOAL-02 ではかんたん UI・フォルダ／ファイル選択・確認後の自動調査・結果比較・ランチャーまで。**内容のくわしい解析は testdata のみ**（実データは GOAL 03 まで拒否）。削除・移動・改名はしません。
 
 ## 起動
 
-```powershell
-cd $env:LOCALAPPDATA\SmartCloudCleaner
+```bat
+scripts\SmartCleaner.vbs
+```
+
+または:
+
+```bat
 npm start
 ```
 
-ブラウザ: [http://127.0.0.1:8787/](http://127.0.0.1:8787/)
+かんたん画面: http://127.0.0.1:8787/  
+詳細画面: http://127.0.0.1:8787/admin.html
 
-起動だけでは調査を開始しません。ボタン操作が必要です。
+ランチャーは既存サーバーがあれば再利用し、無ければ起動してブラウザを開きます。
 
-## 便利コマンド
+## デスクトップショートカット
 
-```powershell
-npm run seed:testdata   # 専用フィクスチャ生成（テキスト + 人工画像 + mock-web）
-npm run scan            # OneDrive メタデータスキャン
-npm run scan -- testdata
-npm test                # 自動テスト（SCC-01 + R1/SCC-02 + G01）
+```bat
+npm run shortcut
 ```
 
-## GOAL-01 の範囲
+デスクトップが OneDrive 同期配下、または同名ショートカットが既にある場合は**作成を保留**します（上書きしません）。
 
-- 製品名 Smart Cleaner への名称更新とロードマップ文書
-- 重大安全の実プローブ（固定 true 廃止）
-- JPEG/PNG/WebP（無料ローカル OSS: sharp）＋既存 BMP
-- 判定信頼度バケットと容量分離レポート
-- 模擬Web参照保護（testdata/mock-web のみ・実HP禁止）
-- エンジン一括実行 API / 最小 UI
+## テスト
 
-## やらないこと
+```bat
+npm run seed:testdata
+npm test
+```
 
-削除・移動・改名・実 OneDrive 内容ハッシュ・実画像解析・実ホームページ参照抽出・Google 接続・外部公開・UI 全面改修・GOAL 02。
+## 安全の要点
 
-詳細は `AGENTS.md` / `SAFETY.md` / `docs/ai-development/` を参照。
+- 待受は `127.0.0.1` のみ（Host/Origin/CSRF 検査）
+- 起動だけでは調査しない
+- 実データの内容ハッシュ／画像解析は拒否（GOAL 03 まで）
+- サムネは testdata のみ配信
+- 削除 API は常に無効
+
+詳細は `SAFETY.md` / `AGENTS.md` / `docs/ai-development/` を参照。

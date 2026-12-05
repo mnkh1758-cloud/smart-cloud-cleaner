@@ -16,8 +16,14 @@ import {
   ensureAppDirs,
   classifyScanRoot,
 } from './safety/pathPolicy.js';
-import { criticalSafetyChecklist } from './safety/criticalSafety.js';
+import { criticalSafetyChecklist, runCriticalSafetyProbes } from './safety/criticalSafety.js';
 import { blockDestructiveAction } from './safety/forbiddenActions.js';
+import {
+  requireLocalHost,
+  requireLocalOrigin,
+  createCsrfGuard,
+} from './safety/httpGuard.js';
+import { gateContentAnalysis, criticalSafetyAllowsAnalysis } from './safety/analysisGate.js';
 import { buildL1Groups, listL1Groups } from './duplicates/l1.js';
 import { buildExactHashGroups, listExactGroups } from './duplicates/exact.js';
 import {
@@ -36,6 +42,20 @@ import {
 import { buildCapacityReport, writeCapacityReport } from './report/capacity.js';
 import { runTestdataEngine } from './engine/pipeline.js';
 import { supportedImageExts } from './image/analyze.js';
+import { listModes } from './selection/modes.js';
+import { buildScopeConfirm } from './selection/scope.js';
+import {
+  pickFolder,
+  pickFiles,
+  normalizeDroppedPaths,
+} from './selection/nativePicker.js';
+import { getHistory } from './selection/history.js';
+import {
+  getJobState,
+  startConfirmedJob,
+  requestCancel,
+} from './job/runner.js';
+import { buildThumbBuffer } from './thumbs/serve.js';
 
 ensureAppDirs();
 getDb();
@@ -46,36 +66,137 @@ if (AUTO_SCAN_ON_START) {
 
 const app = express();
 const csrfToken = crypto.randomBytes(24).toString('hex');
+const requireCsrf = createCsrfGuard(csrfToken);
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '256kb' }));
-
-function requireLocal(req, res, next) {
-  const host = String(req.headers.host || '');
-  if (!host.startsWith('127.0.0.1') && !host.startsWith('localhost')) {
-    return res.status(403).json({ error: 'localhost 以外からのアクセスは拒否しました' });
-  }
-  return next();
-}
-
-function requireCsrf(req, res, next) {
-  const token = req.get('x-csrf-token') || req.body?.csrfToken;
-  if (token !== csrfToken) {
-    return res.status(403).json({ error: 'CSRF トークンが不正です' });
-  }
-  return next();
-}
-
-app.use(requireLocal);
+app.use(requireLocalHost);
+app.use(requireLocalOrigin);
 app.use(express.static(path.join(config.appRoot, 'public')));
 
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     app: config.appName,
+    tagline: config.productTagline,
     phase: config.phase,
     bind: `${config.host}:${config.port}`,
   });
+});
+
+app.get('/api/modes', (_req, res) => {
+  res.json({
+    modes: listModes(),
+    google: { available: false, note: '将来の予定です' },
+  });
+});
+
+app.get('/api/history', (_req, res) => {
+  res.json(getHistory());
+});
+
+app.get('/api/job', (_req, res) => {
+  res.json(getJobState());
+});
+
+app.post('/api/job/cancel', requireCsrf, (_req, res) => {
+  res.json(requestCancel());
+});
+
+app.post('/api/pick/folder', requireCsrf, async (_req, res) => {
+  try {
+    const folder = await pickFolder();
+    res.json({ ok: true, folder });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/pick/files', requireCsrf, async (req, res) => {
+  try {
+    const files = await pickFiles({
+      multiselect: req.body?.multiselect !== false,
+    });
+    res.json({ ok: true, files });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/paths/normalize', requireCsrf, (req, res) => {
+  try {
+    const normalized = normalizeDroppedPaths(req.body?.paths || []);
+    res.json({ ok: true, ...normalized });
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/scope/confirm', requireCsrf, (req, res) => {
+  try {
+    const confirm = buildScopeConfirm(req.body?.modeId, {
+      folders: req.body?.folders || [],
+      files: req.body?.files || [],
+      reference: req.body?.reference || null,
+    });
+    res.json(confirm);
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/job/start', requireCsrf, async (req, res) => {
+  const confirm =
+    req.body?.confirm ||
+    buildScopeConfirm(req.body?.modeId, {
+      folders: req.body?.folders || [],
+      files: req.body?.files || [],
+      reference: req.body?.reference || null,
+    });
+  const started = await startConfirmedJob(confirm);
+  if (!started.ok) {
+    return res.status(started.status || 400).json(started);
+  }
+  res.json(started);
+});
+
+app.get('/api/thumb', async (req, res) => {
+  try {
+    const raw = req.query.path;
+    if (!raw) return res.status(400).json({ error: 'path が必要です' });
+    const buf = await buildThumbBuffer(String(raw));
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.send(buf);
+  } catch (err) {
+    res.status(403).json({ error: String(err.message || err) });
+  }
+});
+
+app.get('/api/results', (req, res) => {
+  try {
+    const scanRunId = Number(req.query.scanRunId) || getLatestScanSummary()?.id;
+    if (!scanRunId) return res.json({ ok: true, empty: true });
+    const l1 = listL1Groups(scanRunId, 50);
+    const l3 = listExactGroups(scanRunId, 50);
+    const l4 = listImageSimilarGroups(scanRunId, 50);
+    let capacity = null;
+    try {
+      capacity = buildCapacityReport(scanRunId);
+    } catch {
+      capacity = null;
+    }
+    res.json({
+      ok: true,
+      scanRunId,
+      duplicates: { l1, l3, l4 },
+      capacity,
+      protectRules: listProtectRules(),
+      deleteEnabled: false,
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
 });
 
 app.get('/api/dashboard', (_req, res) => {
@@ -100,10 +221,12 @@ app.get('/api/dashboard', (_req, res) => {
       capacity = null;
     }
   }
+  const crit = criticalSafetyChecklist();
   res.json({
     csrfToken,
     phase: config.phase,
     appName: config.appName,
+    tagline: config.productTagline,
     safety: {
       bind: '127.0.0.1 only',
       contentRead: false,
@@ -114,7 +237,9 @@ app.get('/api/dashboard', (_req, res) => {
       google: false,
       autoScanOnStart: AUTO_SCAN_ON_START,
       writeRoots: ['data', 'logs', 'reports', 'testdata'],
-      critical: criticalSafetyChecklist(),
+      critical: crit,
+      analysisGateOpen: criticalSafetyAllowsAnalysis(),
+      realDataAnalysis: 'blocked-until-goal-03',
     },
     provider: {
       id: provider.id,
@@ -123,17 +248,19 @@ app.get('/api/dashboard', (_req, res) => {
     },
     testDataDir: config.testDataDir,
     scanning: isScanning(),
+    job: getJobState(),
     latestScan: latest || null,
     locality,
     recent,
     duplicates: { l1, l3, l4 },
     protectRules: listProtectRules(),
     capacity,
+    history: getHistory(),
   });
 });
 
 app.post('/api/scan', requireCsrf, async (req, res) => {
-  if (isScanning()) {
+  if (isScanning() || getJobState().running) {
     return res.status(409).json({ error: 'スキャン実行中です' });
   }
   try {
@@ -150,14 +277,23 @@ app.post('/api/scan', requireCsrf, async (req, res) => {
       const root = req.body?.root;
       if (!root) return res.status(400).json({ error: 'root が必要です' });
       const classified = classifyScanRoot(root);
-      audit('api_scan_local_requested', { by: 'ui', root: classified.abs });
+      const gate = gateContentAnalysis(classified.abs);
+      audit('api_scan_local_requested', {
+        by: 'ui',
+        root: classified.abs,
+        contentAllowed: gate.allowed,
+      });
       const result = await runScan({
         target: classified.kind === 'testdata' ? 'testdata' : 'local_folder',
         root: classified.abs,
         maxEntries: Number(req.body?.maxEntries) || config.maxEntries,
         maxDepth: Number(req.body?.maxDepth) || config.maxDepth,
       });
-      return res.json({ ok: true, ...result });
+      return res.json({
+        ok: true,
+        ...result,
+        contentAnalysis: gate,
+      });
     }
     audit('api_scan_requested', { by: 'ui' });
     const result = await runScan({
@@ -185,15 +321,21 @@ app.post('/api/duplicates/l1', requireCsrf, (req, res) => {
 
 app.post('/api/duplicates/sha256', requireCsrf, async (req, res) => {
   try {
+    if (!criticalSafetyAllowsAnalysis()) {
+      return res.status(403).json({
+        error: '重大安全チェック未通過のため内容解析をブロックしました',
+      });
+    }
     const scanRunId = Number(req.body?.scanRunId) || getLatestScanSummary()?.id;
     if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
     const run = getLatestScanSummary();
     const row = getDb().prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId) || run;
     if (!row) return res.status(400).json({ error: 'スキャンがありません' });
-    const classified = classifyScanRoot(row.root_path);
-    if (!classified.contentHashAllowed) {
+    const gate = gateContentAnalysis(row.root_path, 'SHA-256');
+    if (!gate.allowed) {
       return res.status(403).json({
-        error: 'SHA-256 は専用テストデータスキャンに対してのみ許可されています',
+        error: gate.reason,
+        code: gate.code || 'REAL_DATA_ANALYSIS_BLOCKED',
       });
     }
     const built = await buildExactHashGroups(scanRunId);
@@ -275,16 +417,22 @@ app.post('/api/report/capacity', requireCsrf, (req, res) => {
 
 app.post('/api/duplicates/image', requireCsrf, async (req, res) => {
   try {
+    if (!criticalSafetyAllowsAnalysis()) {
+      return res.status(403).json({
+        error: '重大安全チェック未通過のため内容解析をブロックしました',
+      });
+    }
     const scanRunId = Number(req.body?.scanRunId) || getLatestScanSummary()?.id;
     if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
     const row =
       getDb().prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId) ||
       getLatestScanSummary();
     if (!row) return res.status(400).json({ error: 'スキャンがありません' });
-    const classified = classifyScanRoot(row.root_path);
-    if (!classified.contentHashAllowed) {
+    const gate = gateContentAnalysis(row.root_path, '画像解析');
+    if (!gate.allowed) {
       return res.status(403).json({
-        error: '画像解析は専用テストデータスキャンに対してのみ許可されています',
+        error: gate.reason,
+        code: gate.code || 'REAL_DATA_ANALYSIS_BLOCKED',
       });
     }
     const built = await buildImageSimilarGroups(scanRunId, {
@@ -298,8 +446,13 @@ app.post('/api/duplicates/image', requireCsrf, async (req, res) => {
 });
 
 app.post('/api/engine/run', requireCsrf, async (req, res) => {
-  if (isScanning()) {
+  if (isScanning() || getJobState().running) {
     return res.status(409).json({ error: 'スキャン実行中です' });
+  }
+  if (!criticalSafetyAllowsAnalysis()) {
+    return res.status(403).json({
+      error: '重大安全チェック未通過のためエンジンをブロックしました',
+    });
   }
   try {
     audit('api_engine_run', { by: 'ui' });
@@ -322,17 +475,55 @@ app.post('/api/forbidden-actions/:action', requireCsrf, (req, res) => {
   });
 });
 
-app.listen(config.port, config.host, () => {
-  const url = `http://${config.host}:${config.port}/`;
-  console.log(`${config.appName} ${config.phase}`);
-  console.log(`管理画面: ${url}`);
-  console.log(`DB: ${config.dbPath}`);
-  console.log(
-    'Bind: 127.0.0.1 のみ / 削除・改名なし / 起動時自動調査なし / SHA・画像は testdata のみ',
-  );
-  audit('server_start', {
-    url,
-    phase: config.phase,
-    autoScanOnStart: AUTO_SCAN_ON_START,
+/** Explicit delete UI endpoint — always blocked (no working delete). */
+app.post('/api/delete', requireCsrf, (_req, res) => {
+  const blocked = blockDestructiveAction('delete');
+  audit('blocked_action', { action: 'delete', via: '/api/delete' });
+  res.status(403).json({
+    error: '削除はできません（安全のため無効です）',
+    blocked: true,
+    detail: blocked.error,
   });
 });
+
+function listenWithPortFallback(startPort, attempts = 5) {
+  let port = startPort;
+  let left = attempts;
+  let settled = false;
+  const tryListen = () => {
+    const server = app.listen(port, config.host, () => {
+      settled = true;
+      config.port = port;
+      const url = `http://${config.host}:${port}/`;
+      console.log(`${config.appName} ${config.phase}`);
+      console.log(`かんたん画面: ${url}`);
+      console.log(`詳細画面: ${url}admin.html`);
+      console.log(`DB: ${config.dbPath}`);
+      console.log(
+        'Bind: 127.0.0.1 のみ / 削除・改名なし / 起動時自動調査なし / 内容解析は testdata のみ',
+      );
+      audit('server_start', {
+        url,
+        phase: config.phase,
+        port,
+        autoScanOnStart: AUTO_SCAN_ON_START,
+        critical: runCriticalSafetyProbes().allPass,
+      });
+    });
+    server.on('error', (err) => {
+      if (settled) return;
+      if (err && err.code === 'EADDRINUSE' && left > 1) {
+        left -= 1;
+        port += 1;
+        console.warn(`ポート使用中のため ${port} を試します…`);
+        tryListen();
+      } else {
+        console.error(err);
+        process.exit(1);
+      }
+    });
+  };
+  tryListen();
+}
+
+listenWithPortFallback(config.port);

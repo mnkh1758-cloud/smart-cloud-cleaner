@@ -4,6 +4,7 @@ import { config } from '../config.js';
 
 /**
  * Resolve and validate a path is inside an allowed root (case-insensitive on Windows).
+ * Uses string prefix check only — pair with resolveCanonicalUnder for link/junction safety.
  */
 export function resolveUnder(root, candidate) {
   const absRoot = path.resolve(root);
@@ -22,6 +23,34 @@ export function isUnder(root, candidate) {
   return resolveUnder(root, candidate) != null;
 }
 
+/**
+ * Canonicalize via realpath when the path exists.
+ * Rejects junction/symlink/reparse escapes that leave the allowed root.
+ */
+export function resolveCanonicalUnder(root, candidate) {
+  const lexical = resolveUnder(root, candidate);
+  if (!lexical) return null;
+  let canonical;
+  try {
+    if (fs.existsSync(lexical)) {
+      canonical = fs.realpathSync.native(lexical);
+    } else {
+      // Parent must not escape via reparse; leaf may not exist yet (write targets).
+      const parent = path.dirname(lexical);
+      if (!fs.existsSync(parent)) {
+        return lexical;
+      }
+      const parentReal = fs.realpathSync.native(parent);
+      if (!isUnder(root, parentReal)) return null;
+      canonical = path.join(parentReal, path.basename(lexical));
+    }
+  } catch {
+    return null;
+  }
+  if (!isUnder(root, canonical)) return null;
+  return path.resolve(canonical);
+}
+
 /** Paths the app may write to (DB / logs / reports / generated fixtures). */
 export function allowedWriteRoots() {
   return [config.dataDir, config.logsDir, config.reportsDir, config.testDataDir];
@@ -30,7 +59,32 @@ export function allowedWriteRoots() {
 export function assertWritablePath(targetPath, label = 'path') {
   const abs = path.resolve(targetPath);
   for (const root of allowedWriteRoots()) {
-    if (isUnder(root, abs)) return abs;
+    const canon = resolveCanonicalUnder(root, abs);
+    if (canon) return canon;
+    // Non-existent under lexical root still OK if parent chain is inside
+    if (isUnder(root, abs)) {
+      // Ensure no intermediate reparse escapes when parents exist
+      let cur = abs;
+      while (cur && cur !== path.parse(cur).root) {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        if (fs.existsSync(parent)) {
+          try {
+            const parentReal = fs.realpathSync.native(parent);
+            if (!isUnder(root, parentReal)) {
+              throw new Error(
+                `書き込み拒否: ${label} はジャンクション/リンク経由で許可外へ脱出します: ${abs}`,
+              );
+            }
+          } catch (err) {
+            if (String(err.message || '').includes('書き込み拒否')) throw err;
+          }
+          break;
+        }
+        cur = parent;
+      }
+      return abs;
+    }
   }
   throw new Error(
     `書き込み拒否: ${label} は作業フォルダ内（data/logs/reports/testdata）以外です: ${abs}`,
@@ -38,15 +92,23 @@ export function assertWritablePath(targetPath, label = 'path') {
 }
 
 /**
+ * Validate SCC_DB_PATH / configured dbPath stays inside allowed write roots.
+ */
+export function assertDbPathAllowed(dbPath = config.dbPath) {
+  return assertWritablePath(dbPath, 'SCC_DB_PATH/dbPath');
+}
+
+/**
  * Content-read / SHA-256 / image analysis is only allowed under dedicated test data.
- * Real OneDrive roots are never allowed.
+ * Real OneDrive roots are never allowed. Junction/symlink escapes are rejected.
  */
 export function assertContentReadAllowed(targetPath, purpose = '内容読み取り') {
   const abs = path.resolve(targetPath);
-  if (isUnder(config.testDataDir, abs)) return abs;
+  const canon = resolveCanonicalUnder(config.testDataDir, abs);
+  if (canon) return canon;
 
   const od = config.oneDriveRoot && path.resolve(config.oneDriveRoot);
-  if (od && isUnder(od, abs)) {
+  if (od && (isUnder(od, abs) || resolveCanonicalUnder(od, abs))) {
     throw new Error(
       `実 OneDrive パスへの${purpose}は禁止されています（testdata のみ）`,
     );
@@ -61,6 +123,32 @@ export function assertImageAnalysisAllowed(targetPath) {
   return assertContentReadAllowed(targetPath, '画像解析');
 }
 
+/**
+ * Detect path traversal segments and reject before resolve.
+ */
+export function rejectTraversal(rawPath) {
+  const s = String(rawPath || '');
+  if (!s) throw new Error('パスが空です');
+  const parts = s.split(/[/\\]+/);
+  if (parts.some((p) => p === '..')) {
+    throw new Error('パストラバーサルは拒否しました');
+  }
+  return s;
+}
+
+/**
+ * Hardlink / alternate stream safety: after realpath, must remain under testdata
+ * for content analysis. Alternate data streams (path:stream) are rejected.
+ */
+export function assertNoAlternateStream(targetPath) {
+  const base = path.basename(String(targetPath));
+  // Drive letter "C:" is fine; "file.txt:Zone.Identifier" is not.
+  if (/^.+:.+$/.test(base)) {
+    throw new Error('NTFS 代替データストリームは拒否しました');
+  }
+  return targetPath;
+}
+
 /** Server must never start a real investigation by itself. */
 export const AUTO_SCAN_ON_START = false;
 
@@ -71,23 +159,50 @@ export const AUTO_SCAN_ON_START = false;
  * - Explicit local folder under user profile but NEVER write there from scanner
  */
 export function classifyScanRoot(rootPath) {
+  rejectTraversal(rootPath);
+  assertNoAlternateStream(rootPath);
   const abs = path.resolve(rootPath);
-  if (isUnder(config.testDataDir, abs) || abs.toLowerCase() === path.resolve(config.testDataDir).toLowerCase()) {
-    return { kind: 'testdata', contentHashAllowed: true, abs };
+
+  const tdCanon = resolveCanonicalUnder(config.testDataDir, abs);
+  if (
+    tdCanon ||
+    abs.toLowerCase() === path.resolve(config.testDataDir).toLowerCase() ||
+    isUnder(config.testDataDir, abs)
+  ) {
+    const finalAbs = tdCanon || abs;
+    return { kind: 'testdata', contentHashAllowed: true, abs: finalAbs };
   }
+
   const od = path.resolve(config.oneDriveRoot);
-  if (abs.toLowerCase() === od.toLowerCase() || isUnder(od, abs)) {
-    return { kind: 'onedrive', contentHashAllowed: false, abs };
+  const odCanon = resolveCanonicalUnder(od, abs);
+  if (abs.toLowerCase() === od.toLowerCase() || isUnder(od, abs) || odCanon) {
+    return { kind: 'onedrive', contentHashAllowed: false, abs: odCanon || abs };
   }
-  // Arbitrary local folder: metadata only, design-separated for future picker
+
   if (fs.existsSync(abs)) {
-    return { kind: 'local_folder', contentHashAllowed: false, abs };
+    let resolved = abs;
+    try {
+      resolved = fs.realpathSync.native(abs);
+    } catch {
+      resolved = abs;
+    }
+    // Local folder may be selected, but content analysis stays gated elsewhere.
+    return { kind: 'local_folder', contentHashAllowed: false, abs: resolved };
   }
   throw new Error(`スキャンルートが存在しません: ${abs}`);
+}
+
+/**
+ * Whether content analysis (SHA / image) may run for a classified root.
+ * GOAL 02: still testdata-only regardless of UI selection.
+ */
+export function contentAnalysisAllowedForRoot(classified) {
+  return classified?.kind === 'testdata' && classified.contentHashAllowed === true;
 }
 
 export function ensureAppDirs() {
   for (const dir of allowedWriteRoots()) {
     fs.mkdirSync(dir, { recursive: true });
   }
+  assertDbPathAllowed();
 }

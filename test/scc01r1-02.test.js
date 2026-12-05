@@ -39,7 +39,9 @@ test('R1-B/C/D/E: 重大安全プローブ一括 PASS（固定trueなし）', ()
       C: 'C_onedriveContentAndImageGated',
       D: 'D_writeRootsLimited',
       E: 'E_localhostOnly',
+      F: 'F_pathCanonicalAndDb',
     }[r.id];
+    assert.ok(key, `unknown probe id ${r.id}`);
     assert.equal(probe.checklist[key], r.ok);
   }
   assert.throws(() =>

@@ -3,95 +3,115 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Smart Cleaner</title>
-  <link rel="stylesheet" href="/app.css" />
+  <title>Smart Cleaner — かんたん写真・ファイル整理</title>
+  <link rel="icon" href="/icons/app.ico" type="image/x-icon" />
+  <link rel="stylesheet" href="/easy.css" />
 </head>
 <body>
-  <div class="page">
-    <header class="hero">
-      <p class="eyebrow">localhost のみ · GOAL-01</p>
-      <h1>Smart Cleaner</h1>
-      <p class="lede">重複判定＋画像類似（BMP/JPEG/PNG/WebP・testdata のみ）＋模擬Web参照保護。削除・改名・実 OneDrive 内容解析はしません。起動だけでは調査を開始しません。</p>
+  <div class="shell">
+    <header class="top">
+      <div class="brand-block">
+        <p class="brand">Smart Cleaner</p>
+        <p class="tagline">かんたん写真・ファイル整理</p>
+      </div>
+      <a class="detail-link" href="/admin.html">くわしく見る（詳細）</a>
     </header>
 
-    <section class="panel" id="status-panel">
-      <h2>ダッシュボード</h2>
-      <div class="grid" id="summary-grid">読み込み中…</div>
-      <div class="actions">
-        <button type="button" id="btn-engine" class="primary">testdata エンジン一括実行</button>
-        <button type="button" id="btn-scan" class="secondary">OneDrive メタデータスキャン</button>
-        <button type="button" id="btn-scan-test" class="secondary">テストデータスキャン</button>
-        <button type="button" id="btn-l1" class="secondary">L1 候補生成</button>
-        <button type="button" id="btn-sha" class="secondary">testdata SHA-256</button>
-        <button type="button" id="btn-image" class="secondary">testdata 画像類似</button>
-        <button type="button" id="btn-mock-web" class="secondary">模擬Web参照保護</button>
-        <button type="button" id="btn-report" class="secondary">容量レポート保存</button>
-        <span id="scan-state" class="muted"></span>
-      </div>
-      <p class="note">実 OneDrive は属性のみ。SHA-256 / 画像解析 / 参照保護抽出は専用 testdata（模擬Web含む）のみ許可されます。</p>
-    </section>
+    <main>
+      <section class="hero-panel" id="step-home">
+        <h1 class="hero-title">写真やファイルの整理を、やさしく始めます</h1>
+        <p class="hero-lead">フォルダを選んで「調べる」を押すだけ。勝手に消しません。Google ドライブはまだ使えません（将来の予定）。</p>
+        <div class="cta-row">
+          <button type="button" class="btn-xl primary" id="btn-start">はじめる</button>
+        </div>
+      </section>
 
-    <section class="panel">
-      <h2>安全性</h2>
-      <ul id="safety-list" class="checks"></ul>
-    </section>
+      <section class="panel hidden" id="step-mode">
+        <h2>どうやって調べますか？</h2>
+        <p class="soft">難しい言葉はありません。いちばん近いものを選んでください。</p>
+        <div class="mode-grid" id="mode-grid"></div>
+        <p class="soft future">Google ドライブ / Google フォト … 将来の予定です</p>
+      </section>
 
-    <section class="panel">
-      <h2>容量（分離表示）</h2>
-      <div class="grid" id="capacity-grid">未計算</div>
-    </section>
+      <section class="panel hidden" id="step-select">
+        <h2>調べる場所を選びます</h2>
+        <p class="soft" id="select-hint">ボタンを押すと、Windows のフォルダ選択が開きます。</p>
+        <div class="cta-row wrap">
+          <button type="button" class="btn-lg primary" id="btn-pick-folder">フォルダを選ぶ</button>
+          <button type="button" class="btn-lg" id="btn-pick-files">ファイルを選ぶ</button>
+          <button type="button" class="btn-lg" id="btn-pick-ref">基準のファイルを選ぶ</button>
+          <button type="button" class="btn-lg" id="btn-use-testdata">テスト用フォルダを使う</button>
+        </div>
+        <div
+          class="dropzone"
+          id="dropzone"
+          tabindex="0"
+          aria-label="ここにフォルダやファイルをドロップ"
+        >
+          ここへドラッグ＆ドロップしても選べます
+        </div>
+        <div class="chosen" id="chosen-list"></div>
+        <div class="cta-row">
+          <button type="button" class="btn-xl primary" id="btn-confirm" disabled>この内容で進む</button>
+          <button type="button" class="btn-lg" id="btn-back-mode">もどる</button>
+        </div>
+      </section>
 
-    <section class="panel">
-      <h2>保護対象（手動登録）</h2>
-      <div class="actions">
-        <input type="text" id="protect-path" placeholder="保護するフォルダのフルパス" class="input" />
-        <input type="text" id="protect-label" placeholder="ラベル（任意）" class="input narrow" />
-        <button type="button" id="btn-protect-add" class="secondary">登録</button>
-      </div>
-      <ul id="protect-list" class="checks"></ul>
-    </section>
+      <section class="panel hidden" id="step-confirm">
+        <h2>これでよろしいですか？</h2>
+        <div class="confirm-box" id="confirm-box"></div>
+        <div class="cta-row">
+          <button type="button" class="btn-xl primary" id="btn-run">調べはじめる</button>
+          <button type="button" class="btn-lg" id="btn-back-select">選びなおす</button>
+        </div>
+      </section>
 
-    <section class="panel">
-      <h2>重複候補（最新スキャン）</h2>
-      <div id="dup-summary" class="muted">未生成</div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>レベル</th>
-              <th>信頼度</th>
-              <th>件数</th>
-              <th>削減見込み</th>
-              <th>キー</th>
-            </tr>
-          </thead>
-          <tbody id="dup-body">
-            <tr><td colspan="5">まだありません</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+      <section class="panel hidden" id="step-progress">
+        <h2>調べています…</h2>
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-bar" id="progress-bar"></div>
+        </div>
+        <p class="progress-msg" id="progress-msg">準備中</p>
+        <div class="cta-row">
+          <button type="button" class="btn-lg warn" id="btn-cancel">やめる</button>
+        </div>
+      </section>
 
-    <section class="panel">
-      <h2>最近の索引エントリ</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>名前</th>
-              <th>種別</th>
-              <th>局所性</th>
-              <th>サイズ</th>
-              <th>パス</th>
-            </tr>
-          </thead>
-          <tbody id="recent-body">
-            <tr><td colspan="5">まだスキャン結果がありません</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+      <section class="panel hidden" id="step-results">
+        <h2>結果</h2>
+        <div class="summary-cards" id="result-summary"></div>
+        <div class="result-groups" id="result-groups"></div>
+        <div class="compare hidden" id="compare">
+          <h3>ならべて見る</h3>
+          <div class="compare-row">
+            <figure>
+              <img id="compare-a" alt="左の画像" />
+              <figcaption id="compare-a-cap"></figcaption>
+            </figure>
+            <figure>
+              <img id="compare-b" alt="右の画像" />
+              <figcaption id="compare-b-cap"></figcaption>
+            </figure>
+          </div>
+        </div>
+        <div class="protect-box">
+          <h3>守る（消さない）</h3>
+          <p class="soft">大切なファイルの場所を登録できます。削除ボタンは動きません。</p>
+          <div class="cta-row wrap">
+            <input type="text" id="protect-path" class="field" placeholder="守るフォルダやファイルの場所" />
+            <input type="text" id="protect-label" class="field narrow" placeholder="メモ（任意）" />
+            <button type="button" class="btn-lg" id="btn-protect">守るに追加</button>
+          </div>
+          <ul id="protect-list" class="plain-list"></ul>
+        </div>
+        <div class="cta-row wrap">
+          <button type="button" class="btn-xl primary" id="btn-again">もういちど調べる</button>
+          <button type="button" class="btn-lg danger-look" id="btn-delete-fake" title="安全のため使えません">消す（使えません）</button>
+        </div>
+        <p class="soft" id="history-note"></p>
+      </section>
+    </main>
   </div>
-  <script src="/app.js"></script>
+  <script src="/easy.js"></script>
 </body>
 </html>

@@ -93,12 +93,18 @@ export function buildCapacityReport(scanRunId) {
     )
     .all(scanRunId);
 
-  // Recompute potential excluding protected (authoritative for separated reclaimable)
+  // Recompute potential excluding protected (authoritative for separated reclaimable).
+  // Confirmed = SHA-256 + pixel exact only; similar is NEVER in confirmed savings.
   const reclaimableSeparated = {
+    shaExact: judgment.sha_exact.reclaimableBytes,
+    pixelExact: judgment.pixel_exact.reclaimableBytes,
     exact: judgment.exact.reclaimableBytes,
     similar: judgment.similar.reclaimableBytes,
     suspect: judgment.suspect.reclaimableBytes,
-    total:
+    confirmed: judgment.confirmedSavingsBytes,
+    similarNotConfirmed: judgment.similarNotConfirmedBytes,
+    /** Informative total including non-confirmed buckets (not a delete recommendation). */
+    totalInformational:
       judgment.exact.reclaimableBytes +
       judgment.similar.reclaimableBytes +
       judgment.suspect.reclaimableBytes,
@@ -136,9 +142,11 @@ export function buildCapacityReport(scanRunId) {
     protectRuleCount: protectCount,
     notes: [
       '容量は論理／オンディスク／オンライン専用／保護／削減見込みを分離表示。',
-      '削減見込みは保護メンバーを除外した値（1本残し）。',
+      '削減見込みは保護メンバーを除外した値（1本残し）。保護を推奨より優先。',
+      '確定削減見込み(confirmed)は SHA-256 / ピクセル完全一致のみ。類似は含めない。',
+      'SHA とピクセル一致は別バケット。レベル横断の二重計上を防止。',
       'オンライン専用は内容未読のため削減見込みに含めない。',
-      'L1=疑い、L3=SHA-256完全一致、L4=画像 exact/similar。',
+      'L1=疑い、L3=SHA-256完全一致、L4=画像 exact/similar（類似は連鎖しない）。',
       '削除・移動は未実施。',
     ],
   };

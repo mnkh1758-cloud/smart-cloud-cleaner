@@ -105,8 +105,10 @@ function render(data) {
         ['ローカル論理', fmtSize(cap.localLogicalBytes)],
         ['オンライン専用論理', fmtSize(cap.onlineOnlyLogicalBytes)],
         ['保護論理', fmtSize(cap.protectedLogicalBytes)],
-        ['削減見込み(完全一致)', fmtSize(cap.reclaimable?.exact)],
-        ['削減見込み(類似)', fmtSize(cap.reclaimable?.similar)],
+        ['確定削減(confirmed)', fmtSize(cap.reclaimable?.confirmed ?? cap.confirmed)],
+        ['削減見込み(SHA)', fmtSize(cap.reclaimable?.shaExact)],
+        ['削減見込み(ピクセル)', fmtSize(cap.reclaimable?.pixelExact)],
+        ['削減見込み(類似・未確定)', fmtSize(cap.reclaimable?.similar)],
         ['削減見込み(疑い)', fmtSize(cap.reclaimable?.suspect)],
       ]
         .map(
@@ -126,7 +128,8 @@ function render(data) {
     '削除・移動・改名なし',
     'Google 接続なし',
     `書き込み先: ${(data.safety?.writeRoots || []).join(', ')}`,
-    `重大安全 A:${crit.A_noAutoScanOnStart ? 'OK' : 'NG'} B:${crit.B_destructiveActionsBlocked ? 'OK' : 'NG'} C:${crit.C_onedriveContentAndImageGated ? 'OK' : 'NG'} D:${crit.D_writeRootsLimited ? 'OK' : 'NG'} E:${crit.E_localhostOnly ? 'OK' : 'NG'}`,
+    `重大安全 A:${crit.A_noAutoScanOnStart ? 'OK' : 'NG'} B:${crit.B_destructiveActionsBlocked ? 'OK' : 'NG'} C:${crit.C_onedriveContentAndImageGated ? 'OK' : 'NG'} D:${crit.D_writeRootsLimited ? 'OK' : 'NG'} E:${crit.E_localhostOnly ? 'OK' : 'NG'} F:${crit.F_pathCanonicalAndDb ? 'OK' : 'NG'}`,
+    `実データ内容解析: ${data.safety?.realDataAnalysis || 'blocked'}`,
   ]
     .map((t) => `<li class="ok">${escapeHtml(t)}</li>`)
     .join('');

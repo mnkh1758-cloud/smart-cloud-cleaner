@@ -10,10 +10,14 @@ import {
   assertContentReadAllowed,
   assertImageAnalysisAllowed,
   assertWritablePath,
+  assertDbPathAllowed,
   allowedWriteRoots,
   classifyScanRoot,
+  resolveCanonicalUnder,
+  rejectTraversal,
 } from './pathPolicy.js';
 import { probeDestructiveActionsBlocked } from './forbiddenActions.js';
+import { isLocalHostHeader } from './httpGuard.js';
 
 function probeNoAutoScan() {
   return AUTO_SCAN_ON_START === false;
@@ -69,7 +73,40 @@ function probeOnedriveContentAndImageGated() {
 }
 
 function probeLocalhostOnly() {
-  return config.host === '127.0.0.1';
+  return (
+    config.host === '127.0.0.1' &&
+    isLocalHostHeader(`127.0.0.1:${config.port}`) &&
+    !isLocalHostHeader('evil.example:8787')
+  );
+}
+
+function probePathCanonicalAndTraversal() {
+  try {
+    rejectTraversal('foo/../bar');
+    return false;
+  } catch {
+    /* expected */
+  }
+  try {
+    assertDbPathAllowed(config.dbPath);
+  } catch {
+    return false;
+  }
+  const td = resolveCanonicalUnder(
+    config.testDataDir,
+    path.join(config.testDataDir, 'README.md'),
+  );
+  if (config.testDataDir && fs.existsSync(path.join(config.testDataDir, 'README.md'))) {
+    if (!td) return false;
+  }
+  // Outside testdata must fail content read
+  try {
+    assertContentReadAllowed(path.join(config.appRoot, 'package.json'));
+    return false;
+  } catch {
+    /* expected */
+  }
+  return true;
 }
 
 /** Run throw/return assertions used by automated tests. */
@@ -88,6 +125,11 @@ export function runCriticalSafetyProbes() {
     },
     { id: 'D', name: '書き込み境界', ok: probeWriteRootsLimited() },
     { id: 'E', name: 'localhost bind', ok: probeLocalhostOnly() },
+    {
+      id: 'F',
+      name: 'パス正規化・トラバーサル・DB境界',
+      ok: probePathCanonicalAndTraversal(),
+    },
   ];
 
   const byId = Object.fromEntries(results.map((r) => [r.id, r.ok]));
@@ -98,10 +140,12 @@ export function runCriticalSafetyProbes() {
     C_onedriveContentAndImageGated: byId.C === true,
     D_writeRootsLimited: byId.D === true,
     E_localhostOnly: byId.E === true,
+    F_pathCanonicalAndDb: byId.F === true,
     writeRoots: ['data', 'logs', 'reports', 'testdata'],
     imageFormats: ['.bmp', '.jpg', '.jpeg', '.png', '.webp'],
     hashing: 'testdata-only',
     imageAnalysis: 'testdata-only',
+    realDataContentAnalysis: 'blocked-until-goal-03',
     oneDriveRootExistsAsPath: Boolean(
       config.oneDriveRoot && fs.existsSync(config.oneDriveRoot),
     ),

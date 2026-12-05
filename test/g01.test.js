@@ -20,9 +20,9 @@ import { runTestdataEngine } from '../src/engine/pipeline.js';
 import { buildCapacityReport } from '../src/report/capacity.js';
 import { confidenceBucket } from '../src/duplicates/confidence.js';
 
-test('G01-A: 製品名 Smart Cleaner / GOAL-01', () => {
+test('G01-A: 製品名 Smart Cleaner（工程タグは後続 Goal で更新可）', () => {
   assert.equal(config.appName, 'Smart Cleaner');
-  assert.equal(config.phase, 'GOAL-01');
+  assert.match(String(config.phase), /^GOAL-0[12]$/);
 });
 
 test('G01-B: 破壊操作プローブは固定trueではない実判定', () => {
@@ -62,7 +62,8 @@ test('G01-E: 模擬Web参照保護のみ（unused は非保護・外出し参照
   );
 
   const applied = applyMockWebProtection();
-  assert.ok(applied.added.length >= 1);
+  // 再実行時は既存ルールで added=0 になり得るため、保護状態を正とする
+  assert.ok(applied.added.length >= 1 || isProtectedPath(seeded.mockAssets.logo).protected);
   assert.ok(isProtectedPath(seeded.mockAssets.logo).protected);
   assert.ok(isProtectedPath(seeded.mockAssets.hero).protected);
   assert.ok(isProtectedPath(seeded.mockAssets.bg).protected);
@@ -90,8 +91,9 @@ test('G01-D/F/G: エンジン統合・容量分離・判定バケット', async 
   assert.ok(typeof report.capacitySeparated.reclaimable.suspect === 'number');
   assert.ok(report.judgmentSummary);
 
-  assert.equal(confidenceBucket('content_sha256'), 'exact');
-  assert.equal(confidenceBucket('image_exact'), 'exact');
+  assert.equal(confidenceBucket('content_sha256'), 'sha_exact');
+  assert.equal(confidenceBucket('image_exact'), 'pixel_exact');
   assert.equal(confidenceBucket('image_similar'), 'similar');
   assert.equal(confidenceBucket('name_size_suspect'), 'suspect');
+  assert.ok(typeof report.capacitySeparated.reclaimable.confirmed === 'number');
 });

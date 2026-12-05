@@ -7,8 +7,9 @@ export const APP_ROOT = path.resolve(__dirname, '..');
 
 export const config = {
   appName: 'Smart Cleaner',
-  /** Display / schema phase tag for GOAL 01 */
-  phase: 'GOAL-01',
+  /** Display / schema phase tag for GOAL 02 */
+  phase: 'GOAL-02',
+  productTagline: 'かんたん写真・ファイル整理',
   host: '127.0.0.1',
   port: Number(process.env.SCC_PORT || 8787),
   appRoot: APP_ROOT,

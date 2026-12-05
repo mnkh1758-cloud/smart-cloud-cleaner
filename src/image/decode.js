@@ -27,11 +27,31 @@ export async function decodeImageBuffer(buf, filePath) {
   const ext = path.extname(filePath).toLowerCase();
   if (BMP_EXT.has(ext)) {
     const { width, height, bpp, rgb } = decodeBmp24(buf);
-    return { width, height, bpp, rgb, format: 'bmp' };
+    return {
+      width,
+      height,
+      bpp,
+      rgb,
+      format: 'bmp',
+      hasAlpha: false,
+      exifBytes: 0,
+      exifOverLimit: false,
+      skipSimilar: false,
+    };
   }
   if (!RASTER_EXT.has(ext)) {
     throw new Error(`未対応の画像形式: ${ext || '(なし)'}`);
   }
+
+  // Metadata first (EXIF size limit; matching ignores EXIF content)
+  const meta = await sharp(buf, {
+    failOn: 'error',
+    limitInputPixels: 4096 * 4096,
+  }).metadata();
+  const exifLen = meta.exif ? meta.exif.length : 0;
+  const MAX_EXIF = 64 * 1024;
+  const exifOverLimit = exifLen > MAX_EXIF;
+  const hasAlpha = Boolean(meta.hasAlpha);
 
   const { data, info } = await sharp(buf, {
     failOn: 'error',
@@ -67,6 +87,11 @@ export async function decodeImageBuffer(buf, filePath) {
     bpp: 24,
     rgb,
     format: ext.replace('.', ''),
+    hasAlpha,
+    exifBytes: exifLen,
+    exifOverLimit,
+    /** Similar matching skipped when alpha present or EXIF over limit */
+    skipSimilar: hasAlpha || exifOverLimit,
   };
 }
 
