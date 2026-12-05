@@ -40,7 +40,7 @@ import { getDb, closeDb } from '../src/db.js';
 
 test('G02-A: 製品名 / 重大安全（工程タグは後続更新可）', () => {
   assert.equal(config.appName, 'Smart Cleaner');
-  assert.match(String(config.phase), /^GOAL-0[1-6]/
+  assert.match(String(config.phase), /^GOAL-0[1-6]/);
   assert.match(config.productTagline, /かんたん/);
   const probe = runCriticalSafetyProbes();
   assert.equal(probe.allPass, true, JSON.stringify(probe.results, null, 2));
