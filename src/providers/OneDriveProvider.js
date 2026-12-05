@@ -1,0 +1,266 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from '../config.js';
+import {
+  ATTR,
+  classifyLocality,
+  probePaths,
+} from '../win/attributes.js';
+import { StorageProvider } from './StorageProvider.js';
+
+const SKIP_NAMES = new Set([
+  'desktop.ini',
+  'thumbs.db',
+  '.tmp.driveupload',
+  '.tmp.drivedownload',
+]);
+
+export class OneDriveProvider extends StorageProvider {
+  constructor(rootPath = config.oneDriveRoot) {
+    super();
+    this.rootPath = rootPath;
+  }
+
+  get id() {
+    return 'onedrive';
+  }
+
+  get displayName() {
+    return 'OneDrive（Personal）';
+  }
+
+  detectRoot() {
+    const root = this.rootPath;
+    return {
+      path: root,
+      exists: fs.existsSync(root),
+      fromEnv: Boolean(process.env.OneDrive || process.env.OneDriveConsumer),
+    };
+  }
+
+  /**
+   * Metadata-only walk. Never opens file contents.
+   */
+  async enumerateMetadata(options = {}, onEntry, onProgress) {
+    const root = options.root || this.rootPath;
+    const maxEntries = options.maxEntries ?? config.maxEntries;
+    const maxDepth = options.maxDepth ?? config.maxDepth;
+    const batchSize = options.batchSize ?? 40;
+
+    if (!fs.existsSync(root)) {
+      throw new Error(`OneDrive ルートが見つかりません: ${root}`);
+    }
+
+    const stack = [{ dir: root, depth: 0 }];
+    let total = 0;
+    let fileCount = 0;
+    let dirCount = 0;
+    let localCount = 0;
+    let onlineOnlyCount = 0;
+    let unknownCount = 0;
+    let errorCount = 0;
+    let skippedContentCount = 0;
+
+    const pendingFiles = [];
+
+    const flushFiles = () => {
+      if (!pendingFiles.length) return;
+      const batch = pendingFiles.splice(0, pendingFiles.length);
+      const probes = probePaths(batch.map((b) => b.fullPath));
+      const byPath = new Map(probes.map((p) => [p.path, p]));
+
+      for (const item of batch) {
+        const probe = byPath.get(item.fullPath) || {};
+        const raw = probe.raw ?? null;
+        const onDiskSize =
+          probe.onDiskSize === undefined ? null : probe.onDiskSize;
+        const locality = classifyLocality({
+          raw,
+          logicalSize: item.logicalSize,
+          onDiskSize,
+        });
+        if (locality === 'online_only') {
+          onlineOnlyCount += 1;
+          skippedContentCount += 1;
+        } else if (locality === 'unknown') {
+          unknownCount += 1;
+          skippedContentCount += 1;
+        } else {
+          localCount += 1;
+        }
+
+        const entry = {
+          path: item.fullPath,
+          name: item.name,
+          parentPath: item.parentPath,
+          isDir: false,
+          logicalSize: item.logicalSize,
+          onDiskSize,
+          mtimeMs: item.mtimeMs,
+          attrRaw: raw,
+          locality,
+          reparse: raw != null ? (raw & ATTR.REPARSE_POINT) !== 0 : false,
+          recallOnDataAccess:
+            raw != null ? (raw & ATTR.RECALL_ON_DATA_ACCESS) !== 0 : false,
+          error: probe.error || null,
+        };
+        onEntry(entry);
+      }
+    };
+
+    while (stack.length) {
+      if (total >= maxEntries) break;
+      const { dir, depth } = stack.pop();
+
+      let dirents;
+      try {
+        dirents = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (err) {
+        errorCount += 1;
+        onEntry({
+          path: dir,
+          name: path.basename(dir),
+          parentPath: path.dirname(dir),
+          isDir: true,
+          logicalSize: null,
+          onDiskSize: null,
+          mtimeMs: null,
+          attrRaw: null,
+          locality: 'unknown',
+          reparse: false,
+          recallOnDataAccess: false,
+          error: String(err.message || err),
+        });
+        total += 1;
+        continue;
+      }
+
+      for (const dent of dirents) {
+        if (total >= maxEntries) break;
+        const name = dent.name;
+        if (SKIP_NAMES.has(name.toLowerCase()) || SKIP_NAMES.has(name)) {
+          continue;
+        }
+        // skip hidden tool/system noise at root-ish names
+        if (name === '.' || name === '..') continue;
+
+        const fullPath = path.join(dir, name);
+
+        if (dent.isDirectory()) {
+          let st = null;
+          try {
+            st = fs.lstatSync(fullPath);
+          } catch (err) {
+            errorCount += 1;
+            unknownCount += 1;
+            onEntry({
+              path: fullPath,
+              name,
+              parentPath: dir,
+              isDir: true,
+              logicalSize: null,
+              onDiskSize: null,
+              mtimeMs: null,
+              attrRaw: null,
+              locality: 'unknown',
+              reparse: false,
+              recallOnDataAccess: false,
+              error: String(err.message || err),
+            });
+            total += 1;
+            continue;
+          }
+
+          dirCount += 1;
+          total += 1;
+          localCount += 1;
+          onEntry({
+            path: fullPath,
+            name,
+            parentPath: dir,
+            isDir: true,
+            logicalSize: null,
+            onDiskSize: null,
+            mtimeMs: st.mtimeMs,
+            attrRaw: null,
+            locality: 'local',
+            reparse: Boolean(st.isSymbolicLink?.() || false),
+            recallOnDataAccess: false,
+            error: null,
+          });
+
+          if (depth < maxDepth) {
+            stack.push({ dir: fullPath, depth: depth + 1 });
+          }
+        } else if (dent.isFile() || dent.isSymbolicLink()) {
+          let st = null;
+          try {
+            // lstat: do not follow / hydrate
+            st = fs.lstatSync(fullPath);
+          } catch (err) {
+            errorCount += 1;
+            unknownCount += 1;
+            onEntry({
+              path: fullPath,
+              name,
+              parentPath: dir,
+              isDir: false,
+              logicalSize: null,
+              onDiskSize: null,
+              mtimeMs: null,
+              attrRaw: null,
+              locality: 'unknown',
+              reparse: false,
+              recallOnDataAccess: false,
+              error: String(err.message || err),
+            });
+            total += 1;
+            continue;
+          }
+
+          pendingFiles.push({
+            fullPath,
+            name,
+            parentPath: dir,
+            logicalSize: Number(st.size),
+            mtimeMs: st.mtimeMs,
+          });
+          fileCount += 1;
+          total += 1;
+
+          if (pendingFiles.length >= batchSize) {
+            flushFiles();
+          }
+        }
+
+        if (onProgress && total % 100 === 0) {
+          onProgress({
+            total,
+            fileCount,
+            dirCount,
+            localCount,
+            onlineOnlyCount,
+            unknownCount,
+            errorCount,
+            skippedContentCount,
+          });
+        }
+      }
+    }
+
+    flushFiles();
+
+    return {
+      root,
+      total,
+      fileCount,
+      dirCount,
+      localCount,
+      onlineOnlyCount,
+      unknownCount,
+      errorCount,
+      skippedContentCount,
+      truncated: total >= maxEntries,
+    };
+  }
+}

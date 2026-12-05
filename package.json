@@ -1,0 +1,22 @@
+{
+  "name": "smart-cloud-cleaner",
+  "version": "0.1.0",
+  "description": "OneDrive metadata scanner and local admin UI (Phase 1)",
+  "private": true,
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "scan": "node src/cli-scan.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "koffi": "^3.4.0"
+  },
+  "allowScripts": {
+    "koffi@3.4.0": true
+  }
+}

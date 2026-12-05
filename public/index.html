@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Smart Cloud Cleaner</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <p class="eyebrow">localhost のみ · Phase 1</p>
+      <h1>Smart Cloud Cleaner</h1>
+      <p class="lede">OneDrive のメタデータ列挙とオンライン専用スキップ。削除・改名・ハッシュ本格実行はしません。</p>
+    </header>
+
+    <section class="panel" id="status-panel">
+      <h2>ダッシュボード</h2>
+      <div class="grid" id="summary-grid">読み込み中…</div>
+      <div class="actions">
+        <button type="button" id="btn-scan" class="primary">メタデータスキャン開始</button>
+        <span id="scan-state" class="muted"></span>
+      </div>
+      <p class="note">スキャンは属性とサイズのみ取得します。ファイル内容は読みません。</p>
+    </section>
+
+    <section class="panel">
+      <h2>安全性</h2>
+      <ul id="safety-list" class="checks"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>最近の索引エントリ</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>名前</th>
+              <th>種別</th>
+              <th>局所性</th>
+              <th>サイズ</th>
+              <th>パス</th>
+            </tr>
+          </thead>
+          <tbody id="recent-body">
+            <tr><td colspan="5">まだスキャン結果がありません</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
