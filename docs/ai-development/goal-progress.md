@@ -2,6 +2,6 @@
 
 | Goal | 状態 |
 |------|------|
-| SCC-00〜02 / GOAL 01〜05 | 完了 |
-| **GOAL 06** | **完了（同梱 Node Setup + Drive mock 横断比較。実整理無効）** |
-| GOAL 07 / 実整理 | 未着手・承認待ち |
+| SCC-00〜02 / GOAL 01〜06 | 完了 |
+| **GOAL 06 LIVE** | **完了（人工読取安全 + OAuth mock。実フォルダ/実 OAuth は NOT RUN）** |
+| CLEAN / GOAL 07 / 実整理 | 未着手・承認待ち |

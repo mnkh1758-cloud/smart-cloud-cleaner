@@ -484,7 +484,7 @@ function writeInstallReadme() {
 function writeManifest({ setupPath, zipPath, bundlePath, nodeSha256 }) {
   const manifest = {
     createdAt: new Date().toISOString(),
-    phase: 'GOAL-06',
+    phase: 'GOAL-06-LIVE',
     packageMethod: 'SmartCleaner_Setup.exe + payload → one Bundle ZIP',
     nodeVersion: NODE_VERSION,
     nodeZipSha256: nodeSha256,
