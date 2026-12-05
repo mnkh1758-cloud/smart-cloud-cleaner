@@ -71,6 +71,19 @@ export function issueConsent(payload) {
   const reference = payload?.reference ? path.resolve(payload.reference) : null;
   const allowContentAnalysis = payload?.allowContentAnalysis === true;
 
+  // Google Drive virtual paths never unlock local content reads.
+  for (const p of [...folders, ...files, reference].filter(Boolean)) {
+    if (String(p).startsWith('gdrive:')) {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          'Googleドライブ仮想パスへの内容解析同意は発行しません（メタデータのみ）',
+        code: 'GDRIVE_CONTENT_CONSENT_REFUSED',
+      };
+    }
+  }
+
   if (!criticalSafetyOk()) {
     return {
       ok: false,

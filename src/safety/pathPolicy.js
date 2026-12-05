@@ -154,6 +154,17 @@ function inActiveConsentScope(abs) {
 export function assertContentReadAllowed(targetPath, purpose = '内容読み取り') {
   assertNoAlternateStream(targetPath);
   rejectTraversal(String(targetPath));
+  // Virtual Google Drive paths are metadata-only — never open content.
+  const raw = String(targetPath || '');
+  if (
+    raw.startsWith('gdrive:') ||
+    raw.toLowerCase().startsWith('google_drive:') ||
+    raw.includes('googleapis.com/drive')
+  ) {
+    throw new Error(
+      `${purpose}拒否: Googleドライブの内容ダウンロードはしません: ${raw}`,
+    );
+  }
   const abs = path.resolve(targetPath);
   const canon = resolveCanonicalUnder(config.testDataDir, abs);
   if (canon) return canon;

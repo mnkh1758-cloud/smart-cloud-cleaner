@@ -16,6 +16,9 @@ export { supportedImageExts };
  * Supports artificial BMP / JPEG / PNG / WebP fixtures.
  */
 export async function analyzeImageFile(filePath) {
+  if (String(filePath || '').startsWith('gdrive:')) {
+    throw new Error('Googleドライブ画像の内容解析（ダウンロード）は拒否します');
+  }
   const abs = assertImageAnalysisAllowed(filePath);
   if (!isSupportedImagePath(abs)) {
     throw new Error(

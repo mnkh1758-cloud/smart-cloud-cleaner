@@ -62,8 +62,15 @@ export function classifyLocality({ raw, logicalSize, onDiskSize }) {
   if (flags.recallOnDataAccess || flags.recallOnOpen) return 'online_only';
   if (flags.offline) return 'online_only';
 
-  const hasLogical = typeof logicalSize === 'number' && Number.isFinite(logicalSize);
-  const hasDisk = typeof onDiskSize === 'number' && Number.isFinite(onDiskSize);
+  // null size is unknown — never coerce null→0 for locality math
+  const hasLogical =
+    logicalSize != null &&
+    typeof logicalSize === 'number' &&
+    Number.isFinite(logicalSize);
+  const hasDisk =
+    onDiskSize != null &&
+    typeof onDiskSize === 'number' &&
+    Number.isFinite(onDiskSize);
 
   // Classic Files On-Demand: logical > 0 but nothing on disk
   if (hasLogical && hasDisk && logicalSize > 0 && onDiskSize === 0) {

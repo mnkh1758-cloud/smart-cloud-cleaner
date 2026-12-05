@@ -140,12 +140,23 @@ function renderCloudSafety(lines) {
     .join('');
 }
 
+function setGdriveBadge(label, connected) {
+  const badge = $('gdrive-badge');
+  if (!badge) return;
+  badge.textContent = label || '未接続';
+  badge.classList.toggle('ok', connected === true);
+}
+
+function setCloudStatus(label) {
+  $('cloud-status').textContent = label || '未接続';
+}
+
 async function openGoogleDrivePanel() {
   try {
     const data = await api('/api/google-drive/status');
     state.googleDrive = data;
     $('cloud-title').textContent = 'Googleドライブ';
-    $('cloud-status').textContent = data.labelJa || '未接続';
+    setCloudStatus(data.labelJa || '未接続');
     renderCloudSafety(
       data.safety || [
         '調べるだけです',
@@ -155,11 +166,7 @@ async function openGoogleDrivePanel() {
     );
     $('cloud-compare-box').classList.add('hidden');
     $('cloud-compare-box').innerHTML = '';
-    const badge = $('gdrive-badge');
-    if (badge) {
-      badge.textContent = data.labelJa || '未接続';
-      badge.classList.toggle('ok', data.connected === true);
-    }
+    setGdriveBadge(data.labelJa || '未接続', data.connected === true);
     show('step-cloud');
   } catch (err) {
     alert(String(err.message || err));
@@ -169,11 +176,14 @@ async function openGoogleDrivePanel() {
 async function openCrossComparePanel() {
   try {
     $('cloud-title').textContent = 'ワンドライブとGoogleドライブを比べる';
+    setCloudStatus('調査中…');
+    setGdriveBadge('調査中…', false);
+    show('step-cloud');
     const data = await api('/api/compare/cross', {
       method: 'POST',
-      body: JSON.stringify({ mockConnected: false }),
+      body: JSON.stringify({}),
     });
-    $('cloud-status').textContent = data.labelJa || data.status || '未接続';
+    setCloudStatus(data.labelJa || data.status || '未接続');
     renderCloudSafety([
       data.message || '調べるだけです。無断でダウンロードしません。',
       '削除・移行はできません',
@@ -186,21 +196,82 @@ async function openCrossComparePanel() {
       box.innerHTML = `
         <h3>比較の要約</h3>
         <ul class="plain-list">
-          <li>同じ内容（同一方式）: ${escapeHtml(String(c.bothExact ?? 0))}</li>
-          <li>名前と大きさの候補: ${escapeHtml(String(c.nameSizeCandidates ?? 0))}</li>
+          <li>同じ内容（SHA-256）: ${escapeHtml(String(c.bothExact ?? 0))}</li>
+          <li>候補（名前・大きさ／MD5）: ${escapeHtml(String(c.nameSizeCandidates ?? 0))}</li>
           <li>片側のみ: ${escapeHtml(String(c.oneSideOnly ?? 0))}</li>
           <li>未確認: ${escapeHtml(String(c.unconfirmed ?? 0))}</li>
+          <li>保留: ${escapeHtml(String(c.held ?? 0))}</li>
         </ul>`;
+      setGdriveBadge(data.labelJa || '比較結果', true);
     } else {
       box.classList.remove('hidden');
       box.innerHTML =
         '<p class="soft">Googleドライブは未接続のため、比較はまだできません。</p>';
+      setGdriveBadge('未接続', false);
     }
-    show('step-cloud');
   } catch (err) {
+    setCloudStatus('未確認');
     alert(String(err.message || err));
   }
 }
+
+$('btn-gdrive-connect').addEventListener('click', async () => {
+  try {
+    setCloudStatus('接続準備中…');
+    const data = await api('/api/google-drive/connect', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    state.googleDrive = data;
+    setCloudStatus(data.labelJa || '接続済み');
+    setGdriveBadge(data.labelJa || '接続済み', true);
+    renderCloudSafety([
+      data.message || '接続しました',
+      '調べるだけです',
+      '無断でダウンロードしません',
+    ]);
+  } catch (err) {
+    setCloudStatus('未接続');
+    alert(String(err.message || err));
+  }
+});
+
+$('btn-gdrive-disconnect').addEventListener('click', async () => {
+  try {
+    const data = await api('/api/google-drive/disconnect', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    setCloudStatus(data.labelJa || '未接続');
+    setGdriveBadge('未接続', false);
+    $('cloud-compare-box').classList.add('hidden');
+    $('cloud-compare-box').innerHTML = '';
+  } catch (err) {
+    alert(String(err.message || err));
+  }
+});
+
+$('btn-gdrive-survey').addEventListener('click', async () => {
+  try {
+    setCloudStatus('調査中…');
+    const data = await api('/api/google-drive/survey', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    setCloudStatus(data.labelJa || (data.ok ? '調査完了' : '未接続'));
+    const box = $('cloud-compare-box');
+    box.classList.remove('hidden');
+    if (data.surveyId) {
+      box.innerHTML = `<p>調査ID: ${escapeHtml(data.surveyId.slice(0, 8))}…（${escapeHtml(String(data.fileCount ?? 0))} 件）</p>
+        <p class="soft">${escapeHtml(data.message || '')}</p>`;
+    } else {
+      box.innerHTML = `<p class="soft">${escapeHtml(data.message || '未接続')}</p>`;
+    }
+  } catch (err) {
+    setCloudStatus('未確認');
+    alert(String(err.message || err));
+  }
+});
 
 async function boot() {
   const dash = await api('/api/dashboard');
@@ -208,12 +279,10 @@ async function boot() {
   state.testDataDir = dash.testDataDir || '';
   state.oneDriveRoot = dash.provider?.root?.path || '';
   state.googleDrive = dash.googleDrive || null;
-  const badge = $('gdrive-badge');
-  if (badge) {
-    const label = dash.googleDrive?.root?.labelJa || '未接続';
-    badge.textContent = label;
-    badge.classList.toggle('ok', dash.googleDrive?.root?.connected === true);
-  }
+  setGdriveBadge(
+    dash.googleDrive?.root?.labelJa || '未接続',
+    dash.googleDrive?.root?.connected === true,
+  );
   const modes = await api('/api/modes');
   state.modes = modes.modes || [];
 

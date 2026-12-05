@@ -7,6 +7,10 @@ import { assertContentReadAllowed } from '../safety/pathPolicy.js';
  * Never use on real OneDrive paths in SCC-01.
  */
 export async function sha256File(filePath) {
+  // pathPolicy refuses gdrive: / online cloud URLs; keep hard gate here too.
+  if (String(filePath || '').startsWith('gdrive:')) {
+    throw new Error('Googleドライブの SHA-256 内容取得は拒否します');
+  }
   const abs = assertContentReadAllowed(filePath);
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');

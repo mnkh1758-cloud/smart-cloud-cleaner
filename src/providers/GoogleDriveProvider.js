@@ -10,14 +10,14 @@ const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 
 /**
- * Read-only Google Drive StorageProvider (GOAL 06-C).
- * Uses mock API by default — no real OAuth.
+ * Read-only Google Drive StorageProvider (GOAL 06 LIVE C).
+ * Accepts MockGoogleDriveApi or DriveMetadataApi.
  * Prefer drive.metadata.readonly. Never write/delete. Never download content
  * for image-similar when cloud-only.
  */
 export class GoogleDriveProvider extends StorageProvider {
   /**
-   * @param {MockGoogleDriveApi|null} [api]
+   * @param {object|null} [api] MockGoogleDriveApi | DriveMetadataApi
    */
   constructor(api = null) {
     super();
@@ -37,16 +37,42 @@ export class GoogleDriveProvider extends StorageProvider {
   }
 
   detectRoot() {
-    const status = this.api.getConnectionStatus();
+    const status = this.api.getConnectionStatus?.() || {
+      connected: false,
+      status: 'unconnected',
+      labelJa: '未接続',
+      mock: true,
+      scope: this.preferredScope,
+    };
+    // getConnectionStatus may be sync (mock) or we already resolved it
+    const resolved =
+      typeof status.then === 'function'
+        ? { connected: false, status: 'unconnected', labelJa: '未接続', mock: true, scope: this.preferredScope }
+        : status;
     return {
       path: null,
-      exists: status.connected,
+      exists: resolved.connected === true,
       fromEnv: false,
-      connected: status.connected,
+      connected: resolved.connected === true,
+      status: resolved.status,
+      labelJa: resolved.labelJa || (resolved.connected ? '接続済み' : '未接続'),
+      mock: resolved.mock !== false,
+      scope: resolved.scope || this.preferredScope,
+    };
+  }
+
+  /** Async status for DriveMetadataApi (credential-backed). */
+  async detectRootAsync() {
+    const status = await Promise.resolve(this.api.getConnectionStatus());
+    return {
+      path: null,
+      exists: status.connected === true,
+      fromEnv: false,
+      connected: status.connected === true,
       status: status.status,
-      labelJa: status.labelJa,
-      mock: true,
-      scope: status.scope,
+      labelJa: status.labelJa || (status.connected ? '接続済み' : '未接続'),
+      mock: status.mock !== false,
+      scope: status.scope || this.preferredScope,
     };
   }
 

@@ -249,12 +249,12 @@ test('G06-D: cross-compare exact same-algo, name+size, never mix MD5/SHA-256', (
 
   const result = crossCompare(left, right);
   assert.equal(result.bothSurveysComplete, true);
-  assert.ok(result.counts.bothExact >= 2);
+  // GOAL 06 LIVE: both_exact is SHA-256 only; MD5 is candidate
+  assert.ok(result.counts.bothExact >= 1);
   assert.ok(
-    result.classifications.bothExact.every(
-      (g) => g.checksumAlgo === 'sha256' || g.checksumAlgo === 'md5',
-    ),
+    result.classifications.bothExact.every((g) => g.checksumAlgo === 'sha256'),
   );
+  assert.ok(result.counts.md5Candidates >= 1);
   // Never create an exact group that mixes algos
   for (const g of result.classifications.bothExact) {
     const algos = new Set(
@@ -269,6 +269,7 @@ test('G06-D: cross-compare exact same-algo, name+size, never mix MD5/SHA-256', (
     ),
   );
   assert.equal(result.capacity.reclaimable.similar, 0);
+  assert.equal(result.capacity.reclaimable.md5Exact, 0);
   assert.ok(result.capacity.reclaimable.confirmed >= 0);
   assert.ok(result.capacity.buckets.sha_exact);
 });
@@ -372,6 +373,8 @@ test('G06-E: easy UI exposes Googleドライブ + 比べる; no delete/migrate',
   assert.match(html, /未接続/);
   assert.match(html, /調べるだけ/);
   assert.match(html, /無断でダウンロードしません/);
+  assert.match(html, /接続する/);
+  assert.match(html, /切断する/);
   assert.doesNotMatch(html, /data-place="delete"/);
   assert.doesNotMatch(html, /移行する/);
   assert.doesNotMatch(html, /削除する/);
@@ -383,10 +386,11 @@ test('G06-E: easy UI exposes Googleドライブ + 比べる; no delete/migrate',
   assert.match(easy, /openGoogleDrivePanel/);
   assert.match(easy, /openCrossComparePanel/);
   assert.match(easy, /\/api\/google-drive\/status/);
+  assert.match(easy, /\/api\/google-drive\/connect/);
   assert.match(easy, /\/api\/compare\/cross/);
 });
 
-test('G06: realOrganize stays disabled; phase GOAL-06+', () => {
+test('G06: realOrganize stays disabled; phase GOAL-06*', () => {
   assert.equal(config.realOrganizeEnabled, false);
   assert.match(config.phase, /^GOAL-06/);
   // Windows packaging scripts exist but this slice must not modify them
