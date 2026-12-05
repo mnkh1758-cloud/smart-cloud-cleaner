@@ -87,7 +87,8 @@ test('A-J pipeline on dedicated testdata', async () => {
   assert.ok(fs.existsSync(seeded.root));
   assert.doesNotThrow(() => assertContentReadAllowed(seeded.files[0]));
 
-  const result = await runTestDataScan({ maxEntries: 5000, maxDepth: 20 });
+  // Cap entries so leftover perf trees cannot hang the suite (G06-A).
+  const result = await runTestDataScan({ maxEntries: 800, maxDepth: 12 });
   assert.ok(result.scanRunId);
   assert.equal(result.contentHashAllowed, true);
   assert.ok(result.summary.fileCount >= 5);

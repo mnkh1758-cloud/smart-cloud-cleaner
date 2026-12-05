@@ -1,12 +1,12 @@
-﻿# Smart Cleaner launcher (GOAL 02-F / GOAL 05-C)
-# Double-click entry: verify app → start server if needed → open UI
-# Prefers bundled runtime\node.exe when present (packaged install).
+﻿# Smart Cleaner launcher (GOAL 02-F / GOAL 05-C / GOAL 06-A)
+# Prefers bundled runtime\node.exe. Never attaches to another instance's data/port.
 $ErrorActionPreference = 'Stop'
 $AppRoot = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path (Join-Path $AppRoot 'src\server.js'))) {
   $AppRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
   $AppRoot = Split-Path -Parent $AppRoot
 }
+$AppRoot = [System.IO.Path]::GetFullPath($AppRoot)
 Set-Location $AppRoot
 
 $Port = if ($env:SCC_PORT) { [int]$env:SCC_PORT } else { 8787 }
@@ -20,20 +20,28 @@ function Resolve-NodeExe {
   return $null
 }
 
-function Test-AppHealth([int]$p) {
+function Get-AppHealth([int]$p) {
   try {
     $r = Invoke-WebRequest -Uri "http://${HostAddr}:${p}/api/health" -UseBasicParsing -TimeoutSec 2
-    if ($r.StatusCode -ne 200) { return $false }
-    $j = $r.Content | ConvertFrom-Json
-    return ($j.ok -eq $true -and $j.app -eq 'Smart Cleaner')
+    if ($r.StatusCode -ne 200) { return $null }
+    return ($r.Content | ConvertFrom-Json)
   } catch {
-    return $false
+    return $null
   }
 }
 
-function Find-RunningPort([int]$start) {
-  for ($p = $start; $p -lt ($start + 5); $p++) {
-    if (Test-AppHealth $p) { return $p }
+function Test-SameInstance($health) {
+  if (-not $health -or $health.ok -ne $true -or $health.app -ne 'Smart Cleaner') { return $false }
+  if (-not $health.appRoot) { return $false }
+  $remote = [System.IO.Path]::GetFullPath([string]$health.appRoot).TrimEnd('\')
+  $local = $AppRoot.TrimEnd('\')
+  return ($remote -ieq $local)
+}
+
+function Find-OwnRunningPort([int]$start) {
+  for ($p = $start; $p -lt ($start + 8); $p++) {
+    $h = Get-AppHealth $p
+    if (Test-SameInstance $h) { return $p }
   }
   return $null
 }
@@ -55,17 +63,28 @@ Write-Host "Node: $NodeExe"
 
 # Packaged installs use per-user LOCALAPPDATA data (never overwrite developer DB).
 $installMarker = Join-Path $AppRoot 'install.marker'
+$wantInstall = $false
 if (Test-Path $installMarker) {
   $env:SCC_INSTALL_MODE = '1'
+  $wantInstall = $true
 }
 
-$found = Find-RunningPort $Port
+$found = Find-OwnRunningPort $Port
 if ($found) {
   $Port = $found
-  Write-Host "既存のサーバーに接続します: http://${HostAddr}:${Port}/"
+  Write-Host "既存の同一インスタンスに接続します: http://${HostAddr}:${Port}/"
 } else {
-  Write-Host "サーバーを起動します…"
-  $logDir = if ($env:SCC_INSTALL_MODE -eq '1') {
+  # Foreign Smart Cleaner on default port → shift away (do not share data/port)
+  $foreign = Get-AppHealth $Port
+  if ($foreign -and $foreign.ok -eq $true -and $foreign.app -eq 'Smart Cleaner' -and -not (Test-SameInstance $foreign)) {
+    Write-Host "別インスタンスが :$Port を使用中 — ポートをずらします"
+    $Port = $Port + 1
+    while ((Get-AppHealth $Port) -and $Port -lt ($Port + 20)) { $Port++ }
+    $env:SCC_PORT = "$Port"
+  }
+
+  Write-Host "サーバーを起動します（port=$Port）…"
+  $logDir = if ($wantInstall) {
     Join-Path $env:LOCALAPPDATA 'SmartCleaner\logs'
   } else {
     Join-Path $AppRoot 'logs'
@@ -73,33 +92,20 @@ if ($found) {
   New-Item -ItemType Directory -Force -Path $logDir | Out-Null
   $outLog = Join-Path $logDir 'launcher-stdout.log'
   $errLog = Join-Path $logDir 'launcher-stderr.log'
-  $procEnv = @{ }
-  if ($env:SCC_INSTALL_MODE -eq '1') {
-    $procEnv['SCC_INSTALL_MODE'] = '1'
-  }
-  $startInfo = @{
-    FilePath = $NodeExe
-    ArgumentList = @('src\server.js')
-    WorkingDirectory = $AppRoot
-    WindowStyle = 'Hidden'
-    RedirectStandardOutput = $outLog
-    RedirectStandardError = $errLog
-    PassThru = $true
-  }
-  # Propagate install mode to child process
-  if ($env:SCC_INSTALL_MODE -eq '1') {
-    $env:SCC_INSTALL_MODE = '1'
-  }
-  Start-Process @startInfo | Out-Null
+  if ($wantInstall) { $env:SCC_INSTALL_MODE = '1' }
+  $env:SCC_PORT = "$Port"
+  Start-Process -FilePath $NodeExe -ArgumentList @('src\server.js') `
+    -WorkingDirectory $AppRoot -WindowStyle Hidden `
+    -RedirectStandardOutput $outLog -RedirectStandardError $errLog | Out-Null
 
   $okPort = $null
   for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 250
-    $okPort = Find-RunningPort $Port
+    $okPort = Find-OwnRunningPort $Port
     if ($okPort) { break }
   }
   if (-not $okPort) {
-    Write-Error "サーバー起動を確認できませんでした。logs を確認してください。"
+    Write-Error "サーバー起動を確認できませんでした（別インスタンス誤結線を拒否）。logs を確認してください。"
     exit 1
   }
   $Port = $okPort

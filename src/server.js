@@ -99,6 +99,8 @@ app.get('/api/health', (_req, res) => {
     tagline: config.productTagline,
     phase: config.phase,
     bind: `${config.host}:${config.port}`,
+    appRoot: config.appRoot,
+    userDataRoot: config.userDataRoot,
     realOrganizeEnabled: false,
     installMode: process.env.SCC_INSTALL_MODE === '1',
   });

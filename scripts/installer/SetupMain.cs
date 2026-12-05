@@ -1,8 +1,5 @@
-// Smart Cleaner per-user installer (GOAL 05 FINAL)
+// Smart Cleaner per-user installer (GOAL 05 FINAL / GOAL 06-A)
 // Compiles to SmartCleaner_Setup.exe — extracts sibling payload zip.
-// Installs to %LOCALAPPDATA%\Programs\SmartCleaner
-// Data lives in %LOCALAPPDATA%\SmartCleaner (never touches SmartCloudCleaner).
-// Safe update: temp extract → verify → swap; failure keeps previous install.
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -34,13 +31,30 @@ namespace SmartCleanerSetup
                     Fail(silent, "SmartCleaner-payload.zip が見つかりません。\n" + zipPath);
                     return 1;
                 }
+                // Payload integrity: refuse empty/tiny zip (size alone insufficient without SHA sibling)
+                long zipLen = new FileInfo(zipPath).Length;
+                if (zipLen < 1_000_000)
+                {
+                    Fail(silent, "payload zip が小さすぎます（破損の可能性）。size=" + zipLen);
+                    return 1;
+                }
+                string shaSibling = zipPath + ".sha256";
+                if (File.Exists(shaSibling))
+                {
+                    string expected = File.ReadAllText(shaSibling).Trim().Split()[0].ToLowerInvariant();
+                    string actual = Sha256File(zipPath);
+                    if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Fail(silent, "payload SHA-256 不一致。展開しません。");
+                        return 1;
+                    }
+                }
 
                 string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 string installDir = Path.Combine(localAppData, "Programs", "SmartCleaner");
                 string dataDir = Path.Combine(localAppData, "SmartCleaner");
                 string devDir = Path.Combine(localAppData, "SmartCloudCleaner");
 
-                // Hard refuse: never install into / overwrite the developer checkout.
                 if (PathsEqual(installDir, devDir) || IsUnder(installDir, devDir) || IsUnder(devDir, installDir))
                 {
                     Fail(silent, "開発用フォルダ SmartCloudCleaner への上書きは拒否しました。");
@@ -52,7 +66,6 @@ namespace SmartCleanerSetup
                     return 2;
                 }
 
-                // Dedicated folder check: installDir must be Programs\\SmartCleaner (name match)
                 string expectedLeaf = "SmartCleaner";
                 string expectedParent = Path.Combine(localAppData, "Programs");
                 if (!PathsEqual(Path.GetDirectoryName(installDir), expectedParent) ||
@@ -62,18 +75,93 @@ namespace SmartCleanerSetup
                     return 2;
                 }
 
+                // Refuse junction / reparse install targets
+                if (Directory.Exists(installDir) && IsReparsePoint(installDir))
+                {
+                    Fail(silent, "インストール先がジャンクション/リパースポイントのため拒否しました。\n" + installDir);
+                    return 2;
+                }
+                if (Directory.Exists(dataDir) && IsReparsePoint(dataDir))
+                {
+                    Fail(silent, "データ先がジャンクション/リパースポイントのため拒否しました。\n" + dataDir);
+                    return 2;
+                }
+
+                // Ownership: non-empty install without our marker → refuse wipe
+                if (Directory.Exists(installDir))
+                {
+                    string[] entries = Directory.GetFileSystemEntries(installDir);
+                    if (entries.Length > 0)
+                    {
+                        string marker = Path.Combine(installDir, "install.marker");
+                        if (!File.Exists(marker))
+                        {
+                            Fail(silent, "install.marker が無い既存フォルダは所有物とみなせず拒否しました。\n" + installDir);
+                            return 2;
+                        }
+                        string markerText = File.ReadAllText(marker, Encoding.UTF8);
+                        if (markerText.IndexOf("SmartCleaner", StringComparison.OrdinalIgnoreCase) < 0 &&
+                            markerText.IndexOf("GOAL-05", StringComparison.OrdinalIgnoreCase) < 0 &&
+                            markerText.IndexOf("GOAL-06", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            Fail(silent, "install.marker が本製品のものではありません。拒否しました。");
+                            return 2;
+                        }
+                    }
+                }
+
+                bool createShortcut = false;
                 if (!silent)
                 {
-                    var r = MessageBox.Show(
-                        "Smart Cleaner をこのユーザー用にインストールします。\n\n" +
-                        "プログラム: " + installDir + "\n" +
-                        "データ: " + dataDir + "\n\n" +
-                        "開発用 SmartCloudCleaner は変更しません。\n" +
-                        "既存のデスクトップ「Smart Cleaner.lnk」は上書きしません。\n続行しますか？",
-                        "Smart Cleaner セットアップ",
-                        MessageBoxButtons.OKCancel,
-                        MessageBoxIcon.Information);
-                    if (r != DialogResult.OK) return 0;
+                    using (var dlg = new Form())
+                    {
+                        dlg.Text = "Smart Cleaner セットアップ";
+                        dlg.Width = 520;
+                        dlg.Height = 280;
+                        dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                        dlg.MaximizeBox = false;
+                        dlg.MinimizeBox = false;
+                        dlg.StartPosition = FormStartPosition.CenterScreen;
+
+                        var lbl = new Label();
+                        lbl.Left = 16; lbl.Top = 16; lbl.Width = 470; lbl.Height = 110;
+                        lbl.Text =
+                            "Smart Cleaner をこのユーザー用にインストールします。\n\n" +
+                            "プログラム: " + installDir + "\n" +
+                            "データ: " + dataDir + "\n\n" +
+                            "開発用 SmartCloudCleaner は変更しません。\n" +
+                            "既存のデスクトップ「Smart Cleaner.lnk」は上書きしません。";
+
+                        var chk = new CheckBox();
+                        chk.Left = 16; chk.Top = 140; chk.Width = 470; chk.Height = 40;
+                        chk.Text = "デスクトップに「Smart Cleaner (配布版)」ショートカットを作る";
+                        chk.Checked = false;
+
+                        var ok = new Button();
+                        ok.Text = "インストール";
+                        ok.DialogResult = DialogResult.OK;
+                        ok.Left = 280; ok.Top = 190; ok.Width = 100;
+
+                        var cancel = new Button();
+                        cancel.Text = "キャンセル";
+                        cancel.DialogResult = DialogResult.Cancel;
+                        cancel.Left = 390; cancel.Top = 190; cancel.Width = 100;
+
+                        dlg.Controls.Add(lbl);
+                        dlg.Controls.Add(chk);
+                        dlg.Controls.Add(ok);
+                        dlg.Controls.Add(cancel);
+                        dlg.AcceptButton = ok;
+                        dlg.CancelButton = cancel;
+
+                        if (dlg.ShowDialog() != DialogResult.OK) return 0;
+                        createShortcut = chk.Checked;
+                    }
+                }
+                else
+                {
+                    // Silent: /Shortcut creates 配布版; /NoShortcut (or default) skips
+                    createShortcut = withShortcut && !noShortcut;
                 }
 
                 Directory.CreateDirectory(dataDir);
@@ -81,13 +169,11 @@ namespace SmartCleanerSetup
                 Directory.CreateDirectory(Path.Combine(dataDir, "logs"));
                 Directory.CreateDirectory(Path.Combine(dataDir, "reports"));
 
-                // 1) Extract to temp
                 tempExtract = Path.Combine(Path.GetTempPath(), "SmartCleaner-setup-" + Process.GetCurrentProcess().Id);
                 if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true);
                 Directory.CreateDirectory(tempExtract);
                 ZipFile.ExtractToDirectory(zipPath, tempExtract);
 
-                // 2) Verify payload before touching existing install
                 string verifyError;
                 if (!VerifyPayload(tempExtract, out verifyError))
                 {
@@ -95,7 +181,6 @@ namespace SmartCleanerSetup
                     return 3;
                 }
 
-                // 3) Swap: move old aside, move new in; restore on failure
                 Directory.CreateDirectory(Path.GetDirectoryName(installDir));
                 bool hadPrevious = Directory.Exists(installDir) &&
                     Directory.GetFileSystemEntries(installDir).Length > 0;
@@ -106,24 +191,19 @@ namespace SmartCleanerSetup
                 }
                 else if (Directory.Exists(installDir))
                 {
-                    // Empty leftover dir blocks Directory.Move destination
                     Directory.Delete(installDir, true);
                 }
 
                 try
                 {
                     Directory.Move(tempExtract, installDir);
-                    tempExtract = null; // now owned by installDir
+                    tempExtract = null;
                 }
                 catch (Exception moveEx)
                 {
                     if (backupDir != null && Directory.Exists(backupDir))
                     {
-                        try
-                        {
-                            if (Directory.Exists(installDir)) Directory.Delete(installDir, true);
-                        }
-                        catch { /* best effort */ }
+                        try { if (Directory.Exists(installDir)) Directory.Delete(installDir, true); } catch { }
                         Directory.Move(backupDir, installDir);
                         backupDir = null;
                     }
@@ -131,7 +211,6 @@ namespace SmartCleanerSetup
                     return 4;
                 }
 
-                // Re-verify after swap
                 if (!VerifyPayload(installDir, out verifyError))
                 {
                     if (backupDir != null && Directory.Exists(backupDir))
@@ -146,20 +225,20 @@ namespace SmartCleanerSetup
                     return 5;
                 }
 
-                // Success — drop backup (program files only; never dataDir / never SmartCloudCleaner)
                 if (backupDir != null && Directory.Exists(backupDir))
                 {
-                    try { Directory.Delete(backupDir, true); } catch { /* leftover bak ok */ }
+                    try { Directory.Delete(backupDir, true); } catch { }
                     backupDir = null;
                 }
 
                 string shortcutName = DistDesktopShortcut;
                 File.WriteAllText(Path.Combine(installDir, "install.marker"),
-                    "GOAL-05-FINAL\n" +
+                    "GOAL-06\n" +
                     "installDir=" + installDir + "\n" +
                     "dataDir=" + dataDir + "\n" +
                     "shortcut=" + shortcutName + "\n" +
-                    "bundledNode=runtime\\node.exe\n",
+                    "bundledNode=runtime\\node.exe\n" +
+                    "owner=SmartCleaner\n",
                     Encoding.UTF8);
 
                 string uninstallPs1 = Path.Combine(installDir, "Uninstall.ps1");
@@ -173,9 +252,7 @@ namespace SmartCleanerSetup
                     "署名: 本インストーラはコード署名されていません（SmartScreen 警告の可能性）。\r\n",
                     Encoding.UTF8);
 
-                // Default: no desktop shortcut on quiet smoke; /Shortcut creates 配布版 name only.
-                // Never create or overwrite ProtectedDesktopShortcut.
-                if (!noShortcut && withShortcut)
+                if (createShortcut)
                 {
                     TryCreateDistShortcut(installDir, shortcutName);
                 }
@@ -208,6 +285,28 @@ namespace SmartCleanerSetup
             }
         }
 
+        static bool IsReparsePoint(string path)
+        {
+            try
+            {
+                var attrs = File.GetAttributes(path);
+                return (attrs & FileAttributes.ReparsePoint) != 0;
+            }
+            catch { return false; }
+        }
+
+        static string Sha256File(string path)
+        {
+            using (var fs = File.OpenRead(path))
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
         static bool VerifyPayload(string root, out string error)
         {
             string[] required = new string[]
@@ -227,7 +326,6 @@ namespace SmartCleanerSetup
                     return false;
                 }
             }
-            // Refuse accidental bundling of developer DB
             string badDb = Path.Combine(root, "data", "app.sqlite");
             if (File.Exists(badDb))
             {
@@ -258,11 +356,19 @@ namespace SmartCleanerSetup
             sb.AppendLine("$desk = [Environment]::GetFolderPath('Desktop')");
             sb.AppendLine("$distPath = Join-Path $desk $distLnk");
             sb.AppendLine("if (Test-Path $distPath) { Remove-Item -LiteralPath $distPath -Force -ErrorAction SilentlyContinue }");
-            sb.AppendLine("# Never delete protected desktop shortcut:");
             sb.AppendLine("Write-Host 'Protected shortcut left alone:' (Join-Path $desk $protectedLnk)");
-            sb.AppendLine("if (Test-Path $dataDir) {");
-            sb.AppendLine("  $ans = Read-Host 'ユーザーデータも削除しますか？ 写真フォルダではありません (y/N)'");
-            sb.AppendLine("  if ($ans -eq 'y' -or $ans -eq 'Y') { Remove-Item -LiteralPath $dataDir -Recurse -Force }");
+            sb.AppendLine("$keepData = $env:SCC_UNINSTALL_KEEP_DATA");
+            sb.AppendLine("if ($keepData -eq '1' -or $keepData -eq 'true') {");
+            sb.AppendLine("  Write-Host 'Keeping data dir (SCC_UNINSTALL_KEEP_DATA):' $dataDir");
+            sb.AppendLine("} elseif (Test-Path $dataDir) {");
+            sb.AppendLine("  if ($env:SCC_UNINSTALL_DATA -eq 'y' -or $env:SCC_UNINSTALL_DATA -eq 'Y') {");
+            sb.AppendLine("    Remove-Item -LiteralPath $dataDir -Recurse -Force");
+            sb.AppendLine("  } elseif ($env:SCC_UNINSTALL_DATA -eq 'n' -or $env:SCC_UNINSTALL_DATA -eq 'N') {");
+            sb.AppendLine("    Write-Host 'Keeping data dir'");
+            sb.AppendLine("  } else {");
+            sb.AppendLine("    $ans = Read-Host 'ユーザーデータも削除しますか？ 写真フォルダではありません (y/N)'");
+            sb.AppendLine("    if ($ans -eq 'y' -or $ans -eq 'Y') { Remove-Item -LiteralPath $dataDir -Recurse -Force }");
+            sb.AppendLine("  }");
             sb.AppendLine("}");
             sb.AppendLine("Write-Host '完了。開発用フォルダは触っていません:' $devDir");
             return sb.ToString();
@@ -274,13 +380,11 @@ namespace SmartCleanerSetup
             {
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 string protectedPath = Path.Combine(desktop, ProtectedDesktopShortcut);
-                // Explicitly never touch the protected name
                 if (string.Equals(shortcutName, ProtectedDesktopShortcut, StringComparison.OrdinalIgnoreCase))
                     return;
 
                 string lnkPath = Path.Combine(desktop, shortcutName);
                 if (File.Exists(lnkPath)) return;
-                // If somehow paths collide with protected, abort
                 if (PathsEqual(lnkPath, protectedPath)) return;
 
                 string vbs = Path.Combine(installDir, "scripts", "SmartCleaner.vbs");
@@ -304,10 +408,7 @@ namespace SmartCleanerSetup
                 shortcut.GetType().InvokeMember("Save",
                     System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
             }
-            catch
-            {
-                // optional
-            }
+            catch { }
         }
 
         static bool PathsEqual(string a, string b)

@@ -15,6 +15,23 @@ const SKIP_NAMES = new Set([
   '.tmp.drivedownload',
 ]);
 
+/** Perf leftovers / quarantine — never walk these under testdata defaults (G06-A hang fix). */
+const SKIP_DIR_NAMES = new Set([
+  '.quarantine',
+  'g04-scale-1k',
+  'g04-scale-10k',
+  'g04-scale-50k',
+  'g05-decode-100',
+  'g05-decode-1k',
+]);
+
+function shouldSkipDirName(name) {
+  if (SKIP_DIR_NAMES.has(name)) return true;
+  // Any future g0N-scale-* / g0N-decode-* perf trees
+  if (/^g0\d+-scale-/i.test(name) || /^g0\d+-decode-/i.test(name)) return true;
+  return false;
+}
+
 /**
  * Generic local folder metadata enumerator.
  * Separated from OneDriveProvider so arbitrary-folder selection (future UI)
@@ -148,6 +165,7 @@ export class LocalFolderProvider extends StorageProvider {
         const fullPath = path.join(dir, name);
 
         if (dent.isDirectory()) {
+          if (shouldSkipDirName(name)) continue;
           let st = null;
           try {
             st = fs.lstatSync(fullPath);
