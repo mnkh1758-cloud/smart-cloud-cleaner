@@ -99,6 +99,29 @@ body {
   opacity: 0.85;
 }
 
+.safety-line {
+  font-size: 1.02rem;
+  color: var(--ok);
+}
+
+.place-badge {
+  display: inline-block;
+  margin-top: 0.55rem;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--warn);
+  border: 1px solid #f0c48a;
+  background: #fff8ee;
+  padding: 0.15rem 0.45rem;
+  border-radius: 3px;
+}
+
+.place-badge.ok {
+  color: var(--ok);
+  border-color: #9dcfb3;
+  background: #eef8f2;
+}
+
 .cta-row {
   display: flex;
   gap: 0.85rem;

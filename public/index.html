@@ -34,16 +34,37 @@
             <span class="place-title">OneDrive</span>
             <span class="place-desc">OneDrive のフォルダを選んで調べます</span>
           </button>
+          <button type="button" class="place-card" data-place="googledrive" id="place-gdrive">
+            <span class="place-title">Googleドライブ</span>
+            <span class="place-desc">調べるだけ。つながっていないときは「未接続」</span>
+            <span class="place-badge" id="gdrive-badge">未接続</span>
+          </button>
           <button type="button" class="place-card" data-place="usb">
             <span class="place-title">USB</span>
             <span class="place-desc">USB メモリなどのフォルダを選びます</span>
           </button>
+          <button type="button" class="place-card" data-place="compare-od-gd" id="place-compare">
+            <span class="place-title">ワンドライブとGoogleドライブを比べる</span>
+            <span class="place-desc">調べるだけ。無断でダウンロードしません</span>
+          </button>
         </div>
-        <p class="soft future">Google ドライブ / Google フォト … 将来の予定です</p>
+        <p class="soft future">Google フォト … 将来の予定です</p>
+        <p class="soft safety-line" id="cloud-safety">調べるだけです。勝手に消しません。無断でダウンロードしません。</p>
         <div class="cta-row wrap">
           <button type="button" class="btn-lg" id="btn-use-testdata">テスト用フォルダで試す</button>
           <button type="button" class="btn-lg" id="btn-find-similar">このファイルに似たものを探す</button>
         </div>
+      </section>
+
+      <section class="panel hidden" id="step-cloud">
+        <h2 id="cloud-title">Googleドライブ</h2>
+        <p class="soft" id="cloud-status">未接続</p>
+        <ul class="plain-list" id="cloud-safety-list"></ul>
+        <div id="cloud-compare-box" class="hidden"></div>
+        <div class="cta-row wrap">
+          <button type="button" class="btn-lg" id="btn-cloud-back">もどる</button>
+        </div>
+        <p class="soft">削除・移行ボタンはありません。実データの整理は無効です。</p>
       </section>
 
       <section class="panel hidden" id="step-select">

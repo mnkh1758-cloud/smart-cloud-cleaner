@@ -40,7 +40,7 @@ const dataBesideApp = userDataRoot === APP_ROOT;
 
 export const config = {
   appName: 'Smart Cleaner',
-  /** Display / schema phase tag */
+  /** Display / schema phase tag for GOAL 06 */
   phase: 'GOAL-06',
   productTagline: 'かんたん写真・ファイル整理',
   host: '127.0.0.1',

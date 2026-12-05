@@ -1,8 +1,10 @@
-# 安全ルール（GOAL-05 / Smart Cleaner）
+# 安全ルール（GOAL-06 / Smart Cleaner）
 
 ## 許可されていること
 
 - OneDrive ルート配下のディレクトリ列挙（`readdir`）と属性取得
+- Google Drive **モック**メタデータ列挙（`drive.metadata.readonly` 想定・実 OAuth なし）
+- OneDrive ↔ Google Drive のメタデータ横断比較（削除・移行なし）
 - Win32 `GetFileAttributesW` / `GetCompressedFileSizeW`（内容未読）
 - ファイル名正規化キー生成（実改名なし）
 - L1 重複候補（サイズ + 正規化名）の DB 生成
@@ -30,8 +32,9 @@
 - 個人・業務の実画像の無断解析（Agent が実フォルダを選ぶ試行を含む）
 - 実ホームページ／他プロジェクトの参照抽出・改変
 - 実データでの削除・移動・改名・上書き（`/api/delete` も常時拒否。整理は testdata 隔離のみ）
-- **実データ整理の有効化**（`realOrganizeEnabled = false` 固定。GOAL 06 承認まで）
-- Google API 呼び出し
+- **実データ整理の有効化**（`realOrganizeEnabled = false` 固定）
+- 実 Google OAuth / 実 Google API 呼び出し（モック以外）・書き込み／削除スコープ
+- クラウド専用ファイルの内容ダウンロード（画像類似のための無断取得を含む）
 - かんたん UI からの整理実行（推奨表示のみ）
 - `0.0.0.0` や LAN IP への bind
 - 作業フォルダ外への書き込み／ジャンクション経由の脱出書き込み

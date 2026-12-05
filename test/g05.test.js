@@ -197,8 +197,8 @@ test('G05-B: デコード N=100（正直報告・主張しない）', async () =
   );
 });
 
-test('G05-C: 実整理フラグは常に無効・phase GOAL-05', () => {
-  assert.equal(config.phase, 'GOAL-05');
+test('G05-C: 実整理フラグは常に無効・phase GOAL-05+', () => {
+  assert.match(config.phase, /^GOAL-0[56]$/);
   assert.equal(config.realOrganizeEnabled, false);
   assert.ok(fs.existsSync(path.join(config.appRoot, 'scripts', 'launch.ps1')));
   assert.ok(

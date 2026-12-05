@@ -22,7 +22,7 @@ import { confidenceBucket } from '../src/duplicates/confidence.js';
 
 test('G01-A: 製品名 Smart Cleaner（工程タグは後続 Goal で更新可）', () => {
   assert.equal(config.appName, 'Smart Cleaner');
-  assert.match(String(config.phase), /^GOAL-0[1-5]$/);
+  assert.match(String(config.phase), /^GOAL-0[1-6]$/);
 });
 
 test('G01-B: 破壊操作プローブは固定trueではない実判定', () => {

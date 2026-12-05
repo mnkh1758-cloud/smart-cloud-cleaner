@@ -1,10 +1,12 @@
 /**
  * Abstract storage provider.
- * Concrete providers must never delete/move/rename/upload in SCC-01.
+ * Concrete providers must never delete/move/rename/upload in SCC-01 / GOAL 06.
  *
- * Design note (SCC-01-I):
+ * Design note (SCC-01-I / GOAL 06-C):
  * - OneDriveProvider: cloud sync root metadata
  * - LocalFolderProvider: arbitrary local folder / dedicated testdata
+ * - GoogleDriveProvider: read-only Drive metadata via mock API
+ *   (prefer drive.metadata.readonly; no write/delete; no content download)
  * Future UI folder picker should select a root and pass it to LocalFolderProvider
  * without coupling to OneDrive-specific APIs.
  */
