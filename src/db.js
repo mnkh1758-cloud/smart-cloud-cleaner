@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from './config.js';
+import { assertWritablePath, ensureAppDirs } from './safety/pathPolicy.js';
 
 let db;
 
 export function getDb() {
   if (db) return db;
+  ensureAppDirs();
+  assertWritablePath(config.dbPath, 'dbPath');
   fs.mkdirSync(config.dataDir, { recursive: true });
   db = new DatabaseSync(config.dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
@@ -54,6 +57,9 @@ function migrate(database) {
       locality TEXT NOT NULL,
       reparse INTEGER DEFAULT 0,
       recall_on_data_access INTEGER DEFAULT 0,
+      normalized_key TEXT,
+      copy_suspect INTEGER DEFAULT 0,
+      sha256 TEXT,
       error TEXT,
       UNIQUE(scan_run_id, path),
       FOREIGN KEY(scan_run_id) REFERENCES scan_runs(id) ON DELETE CASCADE
@@ -63,6 +69,43 @@ function migrate(database) {
     CREATE INDEX IF NOT EXISTS idx_files_locality ON files(scan_run_id, locality);
     CREATE INDEX IF NOT EXISTS idx_files_size ON files(scan_run_id, logical_size);
 
+    CREATE TABLE IF NOT EXISTS duplicate_groups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scan_run_id INTEGER NOT NULL,
+      level TEXT NOT NULL,
+      group_key TEXT NOT NULL,
+      member_count INTEGER NOT NULL,
+      logical_size INTEGER,
+      potential_bytes INTEGER DEFAULT 0,
+      confidence TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(scan_run_id) REFERENCES scan_runs(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS duplicate_members (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_id INTEGER NOT NULL,
+      file_id INTEGER,
+      path TEXT NOT NULL,
+      name TEXT NOT NULL,
+      normalized_key TEXT,
+      copy_suspect INTEGER DEFAULT 0,
+      protected INTEGER DEFAULT 0,
+      sha256 TEXT,
+      FOREIGN KEY(group_id) REFERENCES duplicate_groups(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_dup_groups_scan ON duplicate_groups(scan_run_id, level);
+
+    CREATE TABLE IF NOT EXISTS protect_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      path TEXT NOT NULL UNIQUE,
+      label TEXT,
+      mode TEXT NOT NULL DEFAULT 'strong',
+      created_at TEXT NOT NULL,
+      note TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       created_at TEXT NOT NULL,
@@ -71,12 +114,35 @@ function migrate(database) {
     );
   `);
 
+  // Additive columns for DBs created in Phase 1 (before indexes that need them)
+  const cols = database.prepare(`PRAGMA table_info(files)`).all().map((c) => c.name);
+  if (!cols.includes('normalized_key')) {
+    database.exec(`ALTER TABLE files ADD COLUMN normalized_key TEXT`);
+  }
+  if (!cols.includes('copy_suspect')) {
+    database.exec(`ALTER TABLE files ADD COLUMN copy_suspect INTEGER DEFAULT 0`);
+  }
+  if (!cols.includes('sha256')) {
+    database.exec(`ALTER TABLE files ADD COLUMN sha256 TEXT`);
+  }
+
+  database.exec(`
+    CREATE INDEX IF NOT EXISTS idx_files_norm ON files(scan_run_id, normalized_key);
+    CREATE INDEX IF NOT EXISTS idx_files_sha ON files(scan_run_id, sha256);
+  `);
+
   database
     .prepare(
       `INSERT INTO meta(key, value) VALUES(?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
     )
-    .run('schema_version', '1');
+    .run('schema_version', '2');
+  database
+    .prepare(
+      `INSERT INTO meta(key, value) VALUES(?, ?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+    )
+    .run('phase', config.phase);
 }
 
 export function audit(action, detail) {
@@ -95,10 +161,15 @@ export function getLatestScanSummary() {
     .get();
 }
 
+export function getScanSummary(scanRunId) {
+  return getDb().prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId);
+}
+
 export function listRecentFiles(scanRunId, limit = 50) {
   return getDb()
     .prepare(
-      `SELECT path, name, is_dir, logical_size, on_disk_size, locality, error
+      `SELECT path, name, is_dir, logical_size, on_disk_size, locality, error,
+              normalized_key, copy_suspect, sha256
        FROM files WHERE scan_run_id = ?
        ORDER BY id DESC LIMIT ?`,
     )
@@ -113,4 +184,12 @@ export function countByLocality(scanRunId) {
        GROUP BY locality`,
     )
     .all(scanRunId);
+}
+
+/** Close DB — used by tests */
+export function closeDb() {
+  if (db) {
+    db.close();
+    db = null;
+  }
 }

@@ -1,8 +1,14 @@
 node_modules/
+data/
 data/*.sqlite
 data/*.sqlite-*
+logs/
 logs/*.log
+reports/*.json
 .DS_Store
 *.tmp
 .env
 .env.*
+# keep testdata structure; ignore accidental large blobs
+testdata/**/*.bin
+testdata/**/*.zip

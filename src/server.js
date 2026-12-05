@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { config } from './config.js';
@@ -11,10 +10,18 @@ import {
   listRecentFiles,
 } from './db.js';
 import { OneDriveProvider } from './providers/OneDriveProvider.js';
-import { isScanning, runOneDriveScan } from './scanner/runScan.js';
+import { isScanning, runScan, runTestDataScan } from './scanner/runScan.js';
+import { ensureAppDirs, classifyScanRoot } from './safety/pathPolicy.js';
+import { buildL1Groups, listL1Groups } from './duplicates/l1.js';
+import { buildExactHashGroups, listExactGroups } from './duplicates/exact.js';
+import {
+  addProtectRule,
+  listProtectRules,
+  removeProtectRule,
+} from './protect/registry.js';
+import { buildCapacityReport, writeCapacityReport } from './report/capacity.js';
 
-fs.mkdirSync(config.dataDir, { recursive: true });
-fs.mkdirSync(config.logsDir, { recursive: true });
+ensureAppDirs();
 getDb();
 
 const app = express();
@@ -23,7 +30,6 @@ const csrfToken = crypto.randomBytes(24).toString('hex');
 app.disable('x-powered-by');
 app.use(express.json({ limit: '256kb' }));
 
-// Bind safety: refuse non-loopback Host headers for state-changing ops
 function requireLocal(req, res, next) {
   const host = String(req.headers.host || '');
   if (!host.startsWith('127.0.0.1') && !host.startsWith('localhost')) {
@@ -58,9 +64,19 @@ app.get('/api/dashboard', (_req, res) => {
   const latest = getLatestScanSummary();
   let locality = [];
   let recent = [];
+  let l1 = [];
+  let l3 = [];
+  let capacity = null;
   if (latest?.id) {
     locality = countByLocality(latest.id);
     recent = listRecentFiles(latest.id, 30);
+    l1 = listL1Groups(latest.id, 20);
+    l3 = listExactGroups(latest.id, 20);
+    try {
+      capacity = buildCapacityReport(latest.id);
+    } catch {
+      capacity = null;
+    }
   }
   res.json({
     csrfToken,
@@ -68,19 +84,24 @@ app.get('/api/dashboard', (_req, res) => {
     safety: {
       bind: '127.0.0.1 only',
       contentRead: false,
-      hashing: false,
+      hashing: 'testdata-only',
       deleteMoveRename: false,
       google: false,
+      writeRoots: ['data', 'logs', 'reports', 'testdata'],
     },
     provider: {
       id: provider.id,
       name: provider.displayName,
       root,
     },
+    testDataDir: config.testDataDir,
     scanning: isScanning(),
     latestScan: latest || null,
     locality,
     recent,
+    duplicates: { l1, l3 },
+    protectRules: listProtectRules(),
+    capacity,
   });
 });
 
@@ -89,9 +110,34 @@ app.post('/api/scan', requireCsrf, async (req, res) => {
     return res.status(409).json({ error: 'スキャン実行中です' });
   }
   try {
+    const target = req.body?.target || 'onedrive';
+    if (target === 'testdata') {
+      audit('api_scan_testdata_requested', { by: 'ui' });
+      const result = await runTestDataScan({
+        maxEntries: Number(req.body?.maxEntries) || 50000,
+        maxDepth: Number(req.body?.maxDepth) || config.maxDepth,
+      });
+      return res.json({ ok: true, ...result });
+    }
+    if (target === 'local_folder') {
+      const root = req.body?.root;
+      if (!root) return res.status(400).json({ error: 'root が必要です' });
+      const classified = classifyScanRoot(root);
+      if (classified.kind === 'onedrive') {
+        // Allow metadata-only under OneDrive via explicit local_folder path
+      }
+      audit('api_scan_local_requested', { by: 'ui', root: classified.abs });
+      const result = await runScan({
+        target: classified.kind === 'testdata' ? 'testdata' : 'local_folder',
+        root: classified.abs,
+        maxEntries: Number(req.body?.maxEntries) || config.maxEntries,
+        maxDepth: Number(req.body?.maxDepth) || config.maxDepth,
+      });
+      return res.json({ ok: true, ...result });
+    }
     audit('api_scan_requested', { by: 'ui' });
-    // Run async so UI can poll; for Phase 1 we await for simpler UX on small trees
-    const result = await runOneDriveScan({
+    const result = await runScan({
+      target: 'onedrive',
       maxEntries: Number(req.body?.maxEntries) || config.maxEntries,
       maxDepth: Number(req.body?.maxDepth) || config.maxDepth,
     });
@@ -101,19 +147,99 @@ app.post('/api/scan', requireCsrf, async (req, res) => {
   }
 });
 
+app.post('/api/duplicates/l1', requireCsrf, (req, res) => {
+  try {
+    const scanRunId = Number(req.body?.scanRunId) || getLatestScanSummary()?.id;
+    if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
+    const built = buildL1Groups(scanRunId);
+    const groups = listL1Groups(scanRunId, 50);
+    res.json({ ok: true, built, groups });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/duplicates/sha256', requireCsrf, async (req, res) => {
+  try {
+    const scanRunId = Number(req.body?.scanRunId) || getLatestScanSummary()?.id;
+    if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
+    const run = getLatestScanSummary();
+    // Prefer explicit id's root
+    const row = getDb().prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId) || run;
+    if (!row) return res.status(400).json({ error: 'スキャンがありません' });
+    const classified = classifyScanRoot(row.root_path);
+    if (!classified.contentHashAllowed) {
+      return res.status(403).json({
+        error: 'SHA-256 は専用テストデータスキャンに対してのみ許可されています',
+      });
+    }
+    const built = await buildExactHashGroups(scanRunId);
+    const groups = listExactGroups(scanRunId, 50);
+    res.json({ ok: true, built, groups });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.get('/api/protect', (_req, res) => {
+  res.json({ rules: listProtectRules() });
+});
+
+app.post('/api/protect', requireCsrf, (req, res) => {
+  try {
+    const rule = addProtectRule({
+      path: req.body?.path,
+      label: req.body?.label,
+      mode: req.body?.mode,
+      note: req.body?.note,
+    });
+    res.json({ ok: true, rule });
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || err) });
+  }
+});
+
+app.delete('/api/protect/:id', requireCsrf, (req, res) => {
+  const ok = removeProtectRule(Number(req.params.id));
+  if (!ok) return res.status(404).json({ error: '見つかりません' });
+  res.json({ ok: true });
+});
+
+app.get('/api/report/capacity', (req, res) => {
+  try {
+    const scanRunId = Number(req.query.scanRunId) || getLatestScanSummary()?.id;
+    if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
+    const report = buildCapacityReport(scanRunId);
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/report/capacity', requireCsrf, (req, res) => {
+  try {
+    const scanRunId = Number(req.body?.scanRunId) || getLatestScanSummary()?.id;
+    if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
+    const written = writeCapacityReport(scanRunId);
+    res.json({ ok: true, file: written.file, report: written.report });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
 app.post('/api/forbidden-actions/:action', requireCsrf, (req, res) => {
   const action = req.params.action;
   audit('blocked_action', { action });
   res.status(403).json({
-    error: `Phase 1 では「${action}」は禁止されています`,
+    error: `SCC-01 では「${action}」は禁止されています`,
   });
 });
 
 app.listen(config.port, config.host, () => {
   const url = `http://${config.host}:${config.port}/`;
-  console.log(`${config.appName} Phase ${config.phase}`);
+  console.log(`${config.appName} ${config.phase}`);
   console.log(`管理画面: ${url}`);
   console.log(`DB: ${config.dbPath}`);
-  console.log('Bind: 127.0.0.1 のみ / 削除・改名・ハッシュ本格実行・Google 接続なし');
-  audit('server_start', { url });
+  console.log('Bind: 127.0.0.1 のみ / 削除・改名なし / SHA-256 は testdata のみ');
+  audit('server_start', { url, phase: config.phase });
 });

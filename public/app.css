@@ -104,9 +104,42 @@ button.primary {
   cursor: pointer;
 }
 
-button.primary:disabled {
+button.primary:disabled,
+button.secondary:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+button.secondary {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--ink);
+  font-weight: 600;
+  padding: 0.65rem 0.95rem;
+  cursor: pointer;
+}
+
+.actions {
+  flex-wrap: wrap;
+}
+
+.input {
+  flex: 1 1 280px;
+  min-width: 12rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--ink);
+}
+
+.input.narrow {
+  flex: 0 1 160px;
+}
+
+code {
+  font-size: 0.8rem;
+  word-break: break-all;
 }
 
 .muted { color: var(--muted); }

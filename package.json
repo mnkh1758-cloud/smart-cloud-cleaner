@@ -1,13 +1,15 @@
 {
   "name": "smart-cloud-cleaner",
-  "version": "0.1.0",
-  "description": "OneDrive metadata scanner and local admin UI (Phase 1)",
+  "version": "0.2.0",
+  "description": "OneDrive metadata scanner, duplicate foundation, localhost admin UI (SCC-01)",
   "private": true,
   "type": "module",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "scan": "node src/cli-scan.js"
+    "scan": "node src/cli-scan.js",
+    "seed:testdata": "node src/testdata/seedFixtures.js",
+    "test": "node --test test/scc01.test.js"
   },
   "engines": {
     "node": ">=22"

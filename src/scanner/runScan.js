@@ -1,5 +1,9 @@
 import { getDb, audit } from '../db.js';
 import { OneDriveProvider } from '../providers/OneDriveProvider.js';
+import { LocalFolderProvider } from '../providers/LocalFolderProvider.js';
+import { normalizeFilename } from '../normalize/filename.js';
+import { classifyScanRoot } from '../safety/pathPolicy.js';
+import { config } from '../config.js';
 
 let scanning = false;
 
@@ -7,13 +11,33 @@ export function isScanning() {
   return scanning;
 }
 
-export async function runOneDriveScan(options = {}) {
+/**
+ * @param {object} options
+ * @param {'onedrive'|'testdata'|'local_folder'} [options.target]
+ * @param {string} [options.root]
+ */
+export function resolveProvider(options = {}) {
+  const target = options.target || (options.root ? 'local_folder' : 'onedrive');
+  if (target === 'onedrive') {
+    return new OneDriveProvider(options.root || config.oneDriveRoot);
+  }
+  const root = options.root || (target === 'testdata' ? config.testDataDir : null);
+  if (!root) throw new Error('local_folder / testdata には root が必要です');
+  const classified = classifyScanRoot(root);
+  if (target === 'testdata' && classified.kind !== 'testdata') {
+    throw new Error('testdata ターゲットは専用テストデータ配下のみです');
+  }
+  return new LocalFolderProvider(classified.abs);
+}
+
+export async function runScan(options = {}) {
   if (scanning) {
     throw new Error('スキャンは既に実行中です');
   }
   scanning = true;
-  const provider = new OneDriveProvider(options.root);
+  const provider = resolveProvider(options);
   const detected = provider.detectRoot();
+  const rootClass = classifyScanRoot(detected.path);
   const db = getDb();
   const startedAt = new Date().toISOString();
 
@@ -30,17 +54,22 @@ export async function runOneDriveScan(options = {}) {
   );
   const scanRunId = Number(runInfo.lastInsertRowid);
 
-  audit('scan_start', { scanRunId, root: detected.path });
+  audit('scan_start', {
+    scanRunId,
+    root: detected.path,
+    kind: rootClass.kind,
+    contentHashAllowed: rootClass.contentHashAllowed,
+  });
 
   const insertFile = db.prepare(
     `INSERT INTO files(
       scan_run_id, provider, path, name, parent_path, is_dir,
       logical_size, on_disk_size, mtime_ms, attr_raw, locality,
-      reparse, recall_on_data_access, error
+      reparse, recall_on_data_access, normalized_key, copy_suspect, error
     ) VALUES (
       @scan_run_id, @provider, @path, @name, @parent_path, @is_dir,
       @logical_size, @on_disk_size, @mtime_ms, @attr_raw, @locality,
-      @reparse, @recall_on_data_access, @error
+      @reparse, @recall_on_data_access, @normalized_key, @copy_suspect, @error
     )`,
   );
 
@@ -65,8 +94,6 @@ export async function runOneDriveScan(options = {}) {
       throw new Error(`ルートが存在しません: ${detected.path}`);
     }
 
-    // Insert in a transaction for speed; still metadata-only.
-    // node:sqlite has no better-sqlite3-style db.transaction(); use SQL BEGIN/COMMIT.
     let buffer = [];
     const flush = () => {
       if (!buffer.length) return;
@@ -88,6 +115,9 @@ export async function runOneDriveScan(options = {}) {
     const summary = await provider.enumerateMetadata(
       options,
       (entry) => {
+        const norm = entry.isDir
+          ? null
+          : normalizeFilename(entry.name);
         buffer.push({
           scan_run_id: scanRunId,
           provider: provider.id,
@@ -102,6 +132,8 @@ export async function runOneDriveScan(options = {}) {
           locality: entry.locality,
           reparse: entry.reparse ? 1 : 0,
           recall_on_data_access: entry.recallOnDataAccess ? 1 : 0,
+          normalized_key: norm?.normalized_key ?? null,
+          copy_suspect: norm?.copy_suspect ? 1 : 0,
           error: entry.error,
         });
         if (buffer.length >= 200) flush();
@@ -124,11 +156,19 @@ export async function runOneDriveScan(options = {}) {
       error_count: summary.errorCount,
       message: summary.truncated
         ? 'エントリ上限に達したため打ち切り（内容は未読）'
-        : 'メタデータ列挙完了（内容未読・ハッシュ未実施）',
+        : rootClass.contentHashAllowed
+          ? 'メタデータ列挙完了（testdata: ハッシュ許可対象）'
+          : 'メタデータ列挙完了（内容未読・実クラウドへのハッシュ未実施）',
     });
 
-    audit('scan_complete', { scanRunId, summary });
-    return { scanRunId, summary, root: detected.path };
+    audit('scan_complete', { scanRunId, summary, kind: rootClass.kind });
+    return {
+      scanRunId,
+      summary,
+      root: detected.path,
+      kind: rootClass.kind,
+      contentHashAllowed: rootClass.contentHashAllowed,
+    };
   } catch (err) {
     updateRun.run({
       id: scanRunId,
@@ -149,4 +189,17 @@ export async function runOneDriveScan(options = {}) {
   } finally {
     scanning = false;
   }
+}
+
+/** Backward-compatible alias used by Phase 1 CLI/UI */
+export async function runOneDriveScan(options = {}) {
+  return runScan({ ...options, target: 'onedrive' });
+}
+
+export async function runTestDataScan(options = {}) {
+  return runScan({
+    ...options,
+    target: 'testdata',
+    root: options.root || config.testDataDir,
+  });
 }

@@ -9,24 +9,59 @@
 <body>
   <div class="page">
     <header class="hero">
-      <p class="eyebrow">localhost のみ · Phase 1</p>
+      <p class="eyebrow">localhost のみ · SCC-01</p>
       <h1>Smart Cloud Cleaner</h1>
-      <p class="lede">OneDrive のメタデータ列挙とオンライン専用スキップ。削除・改名・ハッシュ本格実行はしません。</p>
+      <p class="lede">重複判定基盤（メタデータ・正規化・L1・testdata のみ SHA-256）。削除・改名・実 OneDrive ハッシュはしません。</p>
     </header>
 
     <section class="panel" id="status-panel">
       <h2>ダッシュボード</h2>
       <div class="grid" id="summary-grid">読み込み中…</div>
       <div class="actions">
-        <button type="button" id="btn-scan" class="primary">メタデータスキャン開始</button>
+        <button type="button" id="btn-scan" class="primary">OneDrive メタデータスキャン</button>
+        <button type="button" id="btn-scan-test" class="secondary">テストデータスキャン</button>
+        <button type="button" id="btn-l1" class="secondary">L1 候補生成</button>
+        <button type="button" id="btn-sha" class="secondary">testdata SHA-256</button>
+        <button type="button" id="btn-report" class="secondary">容量レポート保存</button>
         <span id="scan-state" class="muted"></span>
       </div>
-      <p class="note">スキャンは属性とサイズのみ取得します。ファイル内容は読みません。</p>
+      <p class="note">実 OneDrive は属性のみ。SHA-256 は専用 testdata 配下のみ許可されます。</p>
     </section>
 
     <section class="panel">
       <h2>安全性</h2>
       <ul id="safety-list" class="checks"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>保護対象（手動登録）</h2>
+      <div class="actions">
+        <input type="text" id="protect-path" placeholder="保護するフォルダのフルパス" class="input" />
+        <input type="text" id="protect-label" placeholder="ラベル（任意）" class="input narrow" />
+        <button type="button" id="btn-protect-add" class="secondary">登録</button>
+      </div>
+      <ul id="protect-list" class="checks"></ul>
+    </section>
+
+    <section class="panel">
+      <h2>重複候補（最新スキャン）</h2>
+      <div id="dup-summary" class="muted">未生成</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>レベル</th>
+              <th>信頼度</th>
+              <th>件数</th>
+              <th>削減見込み</th>
+              <th>キー</th>
+            </tr>
+          </thead>
+          <tbody id="dup-body">
+            <tr><td colspan="5">まだありません</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <section class="panel">

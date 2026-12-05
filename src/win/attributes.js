@@ -30,14 +30,13 @@ const INVALID_ATTR = 0xffffffff;
 const INVALID_SIZE = 0xffffffff;
 
 const kernel32 = koffi.load('kernel32.dll');
-// koffi Windows string type must be str16 for WCHAR APIs
 const GetFileAttributesW = kernel32.func('uint32 __stdcall GetFileAttributesW(str16 lpFileName)');
 const GetCompressedFileSizeW = kernel32.func(
   'uint32 __stdcall GetCompressedFileSizeW(str16 lpFileName, _Out_ uint32 *lpFileSizeHigh)',
 );
 const GetLastError = kernel32.func('uint32 __stdcall GetLastError()');
 
-function decodeFlags(raw) {
+export function decodeFlags(raw) {
   return {
     raw,
     isDirectory: (raw & ATTR.DIRECTORY) !== 0,
@@ -52,20 +51,43 @@ function decodeFlags(raw) {
 
 /**
  * Classify locality without opening content.
+ * SCC-01-C: stronger composite signals.
  * @returns {'local'|'online_only'|'unknown'}
  */
 export function classifyLocality({ raw, logicalSize, onDiskSize }) {
   if (raw === null || raw === undefined || raw === INVALID_ATTR) return 'unknown';
   const flags = decodeFlags(raw);
+
+  // Explicit cloud-recall / offline signals
   if (flags.recallOnDataAccess || flags.recallOnOpen) return 'online_only';
+  if (flags.offline) return 'online_only';
+
+  const hasLogical = typeof logicalSize === 'number' && Number.isFinite(logicalSize);
+  const hasDisk = typeof onDiskSize === 'number' && Number.isFinite(onDiskSize);
+
+  // Classic Files On-Demand: logical > 0 but nothing on disk
+  if (hasLogical && hasDisk && logicalSize > 0 && onDiskSize === 0) {
+    return 'online_only';
+  }
+
+  // Sparse / partial placeholder: reparse+unpinned and on-disk much smaller than logical
   if (
-    typeof logicalSize === 'number' &&
-    typeof onDiskSize === 'number' &&
-    logicalSize > 0 &&
-    onDiskSize === 0
+    hasLogical &&
+    hasDisk &&
+    logicalSize > 4096 &&
+    onDiskSize >= 0 &&
+    onDiskSize < logicalSize &&
+    onDiskSize / logicalSize < 0.05 &&
+    (flags.reparse || flags.unpinned)
   ) {
     return 'online_only';
   }
+
+  // Attribute ok but on-disk size unknown while reparse+unpinned → treat as unknown (do not hash)
+  if (!hasDisk && (flags.reparse || flags.unpinned) && !flags.pinned) {
+    return 'unknown';
+  }
+
   return 'local';
 }
 
@@ -94,6 +116,7 @@ function probeOneNative(filePath) {
     raw: attr,
     onDiskSize,
     win32Error,
+    flags: attr != null ? decodeFlags(attr) : null,
   };
 }
 
@@ -110,6 +133,7 @@ export function probePaths(paths) {
         raw: null,
         onDiskSize: null,
         win32Error: 0,
+        flags: null,
         error: String(err.message || err),
       };
     }
