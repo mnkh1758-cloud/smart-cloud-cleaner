@@ -159,6 +159,7 @@ export class MockGoogleDriveApi {
       );
     }
     for (const bad of FORBIDDEN_DRIVE_SCOPES) {
+      // Exact match only (metadata.readonly contains the substring "drive")
       if (this.scope === bad || String(this.scope).includes('drive.write')) {
         throw new DriveApiError(
           '書き込み／削除スコープは拒否されます',

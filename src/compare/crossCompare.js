@@ -4,23 +4,29 @@ import { isProtectedPath, listProtectRules } from '../protect/registry.js';
 import { confidenceBucket } from '../duplicates/confidence.js';
 
 /**
- * Cross-provider compare (GOAL 06-D).
- * Reuses L1 (name+size) and exact-hash ideas without rewriting the engine.
+ * Cross-provider compare (GOAL 06 LIVE A/D).
  * Rules:
- * - Exact match only when both sides share the SAME checksum algorithm
- *   (never mix MD5 with SHA-256).
- * - Name+size candidates are suspects.
- * - one-side-only only when BOTH surveys are complete; otherwise 未確認.
- * - Protect rules exclude reclaimable bytes.
- * - Capacity buckets stay separated.
+ * - both_exact: SHA-256 hex (64) + matching finite size only
+ * - MD5 same-digest → candidate (never exact)
+ * - Never guess SHA → SHA-256
+ * - null size stays null (never coerce to 0)
+ * - Native Docs / shortcuts stay separate
+ * - Protect check failure → 保留 (held)
+ * - Incomplete surveys → 未確認 (no one-side-only)
  */
 
 export const CROSS_CLASS = Object.freeze({
   BOTH_EXACT: 'both_exact',
   NAME_SIZE_CANDIDATE: 'name_size_candidate',
+  MD5_CANDIDATE: 'md5_candidate',
   ONE_SIDE_ONLY: 'one_side_only',
+  NATIVE_OR_SHORTCUT: 'native_or_shortcut',
+  HELD: '保留',
   UNCONFIRMED: '未確認',
 });
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const MD5_HEX_RE = /^[a-f0-9]{32}$/;
 
 /**
  * @param {string|null|undefined} algo
@@ -31,39 +37,112 @@ export function normalizeChecksumAlgo(algo) {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
-  if (a === 'sha256' || a === 'sha2' || a === 'sha') return 'sha256';
+  // Do NOT map bare "sha" → sha256 (no hash-family guess).
+  if (a === 'sha256' || a === 'sha2') return 'sha256';
   if (a === 'md5') return 'md5';
   return null;
 }
 
 /**
+ * Finite logical size or null — never coerce null/NaN to 0.
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+export function finiteSizeOrNull(value) {
+  if (value == null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * True when entry is a native Google Doc/Sheet/… or a Drive shortcut.
+ */
+export function isNativeOrShortcut(entry) {
+  if (!entry) return false;
+  if (entry.isNativeGoogleDoc === true || entry.isShortcut === true) return true;
+  const mime = String(entry.mimeType || '');
+  if (!mime) return false;
+  if (mime === 'application/vnd.google-apps.shortcut') return true;
+  if (
+    mime.startsWith('application/vnd.google-apps.') &&
+    mime !== 'application/vnd.google-apps.folder'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Optional override for tests (simulate protect subsystem failure). */
+let protectRulesReader = null;
+
+/** @param {null|(() => object[])} fn */
+export function setProtectRulesReaderForTests(fn) {
+  protectRulesReader = fn;
+}
+
+function readProtectRules() {
+  return typeof protectRulesReader === 'function'
+    ? protectRulesReader()
+    : listProtectRules();
+}
+
+/**
  * Protect check that supports local paths and gdrive: virtual paths.
- * @param {{ path?: string, protected?: boolean }} entry
+ * On failure → 保留 (held/protected) — never treat as unprotected.
+ * @param {{ path?: string, protected?: boolean, held?: boolean }} entry
  */
 export function isCrossProtected(entry) {
-  if (entry?.protected) return { protected: true, rule: null };
+  if (entry?.held === true || entry?.protected === true) {
+    return {
+      protected: true,
+      held: true,
+      rule: null,
+      reason: entry?.protectReason || 'premarked',
+    };
+  }
   const p = String(entry?.path || '');
-  if (!p) return { protected: false, rule: null };
-  if (p.startsWith('gdrive:')) {
-    const lower = p.toLowerCase();
-    for (const r of listProtectRules()) {
-      const root = String(r.path || '').toLowerCase();
-      if (!root) continue;
-      if (lower === root || lower.startsWith(root.endsWith('/') ? root : root + '/')) {
-        return { protected: true, rule: r };
-      }
-      // Also allow protecting by remote id fragment: gdrive:<id>
-      if (root.startsWith('gdrive:') && lower.startsWith(root)) {
-        return { protected: true, rule: r };
-      }
-    }
-    return { protected: false, rule: null };
-  }
+  if (!p) return { protected: false, held: false, rule: null };
+
   try {
-    return isProtectedPath(p);
-  } catch {
-    return { protected: false, rule: null };
+    if (p.startsWith('gdrive:')) {
+      const lower = p.toLowerCase();
+      for (const r of readProtectRules()) {
+        const root = String(r.path || '').toLowerCase();
+        if (!root) continue;
+        if (lower === root || lower.startsWith(root.endsWith('/') ? root : root + '/')) {
+          return { protected: true, held: false, rule: r };
+        }
+        if (root.startsWith('gdrive:') && lower.startsWith(root)) {
+          return { protected: true, held: false, rule: r };
+        }
+      }
+      return { protected: false, held: false, rule: null };
+    }
+    // Local paths also go through rule listing so a subsystem failure → 保留
+    readProtectRules();
+    return { ...isProtectedPath(p), held: false };
+  } catch (err) {
+    return {
+      protected: true,
+      held: true,
+      rule: null,
+      reason: 'protect_check_failed',
+      reasonJa: '保護判定失敗のため保留',
+      error: String(err?.message || err),
+    };
   }
+}
+
+function annotateProtect(entry, side) {
+  const prot = isCrossProtected(entry);
+  return {
+    ...entry,
+    side,
+    protected: prot.protected === true,
+    held: prot.held === true,
+    protectReason: prot.reason || null,
+    protectReasonJa: prot.reasonJa || null,
+  };
 }
 
 function fileKey(entry) {
@@ -71,29 +150,42 @@ function fileKey(entry) {
 }
 
 function nameSizeKey(entry) {
-  const size = Number(entry.logicalSize);
-  if (!Number.isFinite(size)) return null;
+  const size = finiteSizeOrNull(entry.logicalSize);
+  if (size == null) return null;
   const norm = normalizeFilename(entry.name || path.basename(entry.path || ''));
   return `${size}::${norm.normalized_key}`;
 }
 
-function checksumKey(entry) {
+/**
+ * SHA-256 exact key: algo + 64-hex digest + finite size.
+ * Size is part of the key so null≠0 and mismatched sizes never exact-match.
+ */
+function sha256ExactKey(entry) {
   const algo = normalizeChecksumAlgo(entry.checksumAlgo);
+  if (algo !== 'sha256') return null;
   const digest = String(entry.checksum || '')
     .trim()
     .toLowerCase();
-  if (!algo || !digest) return null;
-  return `${algo}:${digest}`;
+  if (!SHA256_HEX_RE.test(digest)) return null;
+  const size = finiteSizeOrNull(entry.logicalSize);
+  if (size == null) return null;
+  return `sha256:${digest}:sz${size}`;
+}
+
+/** MD5 candidate key (never used for both_exact). */
+function md5CandidateKey(entry) {
+  const algo = normalizeChecksumAlgo(entry.checksumAlgo);
+  if (algo !== 'md5') return null;
+  const digest = String(entry.checksum || '')
+    .trim()
+    .toLowerCase();
+  if (!MD5_HEX_RE.test(digest)) return null;
+  return `md5:${digest}`;
 }
 
 /**
  * Normalize a survey side.
  * @param {object} survey
- * @returns {{
- *   provider: string,
- *   complete: boolean,
- *   files: object[],
- * }}
  */
 export function normalizeSurvey(survey = {}) {
   const files = Array.isArray(survey.files)
@@ -108,6 +200,7 @@ export function normalizeSurvey(survey = {}) {
 
 /**
  * Compare two surveys (OneDrive / Google Drive / local metadata rows).
+ * Caller must supply server-built surveys — do not trust client hashes.
  *
  * @param {object} leftSurvey
  * @param {object} rightSurvey
@@ -121,20 +214,51 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
 
   const exactGroups = [];
   const nameSizeGroups = [];
+  const md5CandidateGroups = [];
   const oneSideOnly = [];
   const unconfirmed = [];
+  const nativeOrShortcut = [];
+  const held = [];
 
-  const leftByChecksum = new Map();
-  const rightByChecksum = new Map();
+  const leftBySha = new Map();
+  const rightBySha = new Map();
+  const leftByMd5 = new Map();
+  const rightByMd5 = new Map();
   const leftByNameSize = new Map();
   const rightByNameSize = new Map();
 
-  const indexSide = (side, byChecksum, byNameSize) => {
+  const claimedLeft = new Set();
+  const claimedRight = new Set();
+
+  const claimNative = (sideName, side, claimed) => {
     for (const f of side.files) {
-      const ck = checksumKey(f);
-      if (ck) {
-        if (!byChecksum.has(ck)) byChecksum.set(ck, []);
-        byChecksum.get(ck).push(f);
+      if (!isNativeOrShortcut(f)) continue;
+      nativeOrShortcut.push({
+        class: CROSS_CLASS.NATIVE_OR_SHORTCUT,
+        reason: f.isShortcut ? 'shortcut' : 'native_google_doc',
+        reasonJa: f.isShortcut
+          ? 'ショートカットは別扱い'
+          : 'Googleドキュメント類は別扱い',
+        member: annotateProtect(f, sideName),
+      });
+      claimed.add(fileKey(f));
+    }
+  };
+  claimNative('left', left, claimedLeft);
+  claimNative('right', right, claimedRight);
+
+  const indexSide = (side, bySha, byMd5, byNameSize, claimed) => {
+    for (const f of side.files) {
+      if (claimed.has(fileKey(f))) continue;
+      const sk = sha256ExactKey(f);
+      if (sk) {
+        if (!bySha.has(sk)) bySha.set(sk, []);
+        bySha.get(sk).push(f);
+      }
+      const mk = md5CandidateKey(f);
+      if (mk) {
+        if (!byMd5.has(mk)) byMd5.set(mk, []);
+        byMd5.get(mk).push(f);
       }
       const nk = nameSizeKey(f);
       if (nk) {
@@ -144,45 +268,57 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
     }
   };
 
-  indexSide(left, leftByChecksum, leftByNameSize);
-  indexSide(right, rightByChecksum, rightByNameSize);
+  indexSide(left, leftBySha, leftByMd5, leftByNameSize, claimedLeft);
+  indexSide(right, rightBySha, rightByMd5, rightByNameSize, claimedRight);
 
-  const claimedLeft = new Set();
-  const claimedRight = new Set();
-
-  // Exact: intersection of same-algo checksum keys only
-  for (const [ck, leftMembers] of leftByChecksum) {
-    const rightMembers = rightByChecksum.get(ck);
+  // Exact: SHA-256 hex + size only
+  for (const [sk, leftMembers] of leftBySha) {
+    const rightMembers = rightBySha.get(sk);
     if (!rightMembers?.length) continue;
-    const algo = ck.split(':')[0];
-    // Guard: refuse mixed-algo keys (should never happen if checksumKey is used)
-    if (algo !== 'sha256' && algo !== 'md5') continue;
-
-    const leftProt = leftMembers.map((m) => ({
-      ...m,
-      side: 'left',
-      protected: isCrossProtected(m).protected,
-    }));
-    const rightProt = rightMembers.map((m) => ({
-      ...m,
-      side: 'right',
-      protected: isCrossProtected(m).protected,
-    }));
+    const digest = sk.split(':')[1];
+    const size = finiteSizeOrNull(leftMembers[0].logicalSize);
 
     exactGroups.push({
       class: CROSS_CLASS.BOTH_EXACT,
-      confidence: algo === 'sha256' ? 'content_sha256' : 'content_md5',
-      checksumAlgo: algo,
-      checksum: ck.slice(algo.length + 1),
-      group_key: ck,
-      members: [...leftProt, ...rightProt],
-      logical_size: Number(leftMembers[0].logicalSize) || 0,
+      confidence: 'content_sha256',
+      checksumAlgo: 'sha256',
+      checksum: digest,
+      group_key: sk,
+      members: [
+        ...leftMembers.map((m) => annotateProtect(m, 'left')),
+        ...rightMembers.map((m) => annotateProtect(m, 'right')),
+      ],
+      logical_size: size,
     });
     for (const m of leftMembers) claimedLeft.add(fileKey(m));
     for (const m of rightMembers) claimedRight.add(fileKey(m));
   }
 
-  // Name+size candidates across sides (suspect); skip already exact-claimed pairs
+  // MD5 → candidate (never both_exact)
+  for (const [mk, leftMembers] of leftByMd5) {
+    const rightMembers = rightByMd5.get(mk);
+    if (!rightMembers?.length) continue;
+    const lm = leftMembers.filter((m) => !claimedLeft.has(fileKey(m)));
+    const rm = rightMembers.filter((m) => !claimedRight.has(fileKey(m)));
+    if (!lm.length || !rm.length) continue;
+    const digest = mk.slice(4);
+    md5CandidateGroups.push({
+      class: CROSS_CLASS.MD5_CANDIDATE,
+      confidence: 'md5_checksum_candidate',
+      checksumAlgo: 'md5',
+      checksum: digest,
+      group_key: mk,
+      members: [
+        ...lm.map((m) => annotateProtect(m, 'left')),
+        ...rm.map((m) => annotateProtect(m, 'right')),
+      ],
+      logical_size: finiteSizeOrNull(lm[0].logicalSize),
+    });
+    for (const m of lm) claimedLeft.add(fileKey(m));
+    for (const m of rm) claimedRight.add(fileKey(m));
+  }
+
+  // Name+size candidates
   const nameKeys = new Set([
     ...leftByNameSize.keys(),
     ...rightByNameSize.keys(),
@@ -200,18 +336,10 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
       confidence: 'name_size_suspect',
       group_key: nk,
       members: [
-        ...lm.map((m) => ({
-          ...m,
-          side: 'left',
-          protected: isCrossProtected(m).protected,
-        })),
-        ...rm.map((m) => ({
-          ...m,
-          side: 'right',
-          protected: isCrossProtected(m).protected,
-        })),
+        ...lm.map((m) => annotateProtect(m, 'left')),
+        ...rm.map((m) => annotateProtect(m, 'right')),
       ],
-      logical_size: Number(lm[0].logicalSize) || 0,
+      logical_size: finiteSizeOrNull(lm[0].logicalSize),
     });
     for (const m of lm) claimedLeft.add(fileKey(m));
     for (const m of rm) claimedRight.add(fileKey(m));
@@ -222,11 +350,17 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
     for (const f of side.files) {
       const key = fileKey(f);
       if (claimed.has(key)) continue;
-      const row = {
-        ...f,
-        side: sideName,
-        protected: isCrossProtected(f).protected,
-      };
+      const row = annotateProtect(f, sideName);
+      if (row.held) {
+        held.push({
+          class: CROSS_CLASS.HELD,
+          reason: row.protectReason || 'protect_check_failed',
+          reasonJa: row.protectReasonJa || '保護判定失敗のため保留',
+          member: row,
+        });
+        claimed.add(key);
+        continue;
+      }
       if (!bothComplete) {
         unconfirmed.push({
           class: CROSS_CLASS.UNCONFIRMED,
@@ -234,7 +368,7 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
           reasonJa: '調査未完了のため未確認',
           member: row,
         });
-      } else if (!checksumKey(f) && options.requireChecksumForOneSide) {
+      } else if (!sha256ExactKey(f) && !md5CandidateKey(f) && options.requireChecksumForOneSide) {
         unconfirmed.push({
           class: CROSS_CLASS.UNCONFIRMED,
           reason: 'checksum_absent',
@@ -254,31 +388,17 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
   pushRemainder('left', left, claimedLeft);
   pushRemainder('right', right, claimedRight);
 
-  // Files that appear comparable but lack same-algo checksum on either side
-  // already fall into name-size or remainder. Explicitly flag checksum-absent
-  // binaries that could not join exact:
-  for (const f of [...left.files, ...right.files]) {
-    if (f.isDir) continue;
-    if (checksumKey(f)) continue;
-    if (f.logicalSize == null && (f.isNativeGoogleDoc || f.mimeType?.includes('google-apps'))) {
-      const already = unconfirmed.some(
-        (u) => fileKey(u.member) === fileKey(f),
-      );
-      if (!already && !claimedLeft.has(fileKey(f)) && !claimedRight.has(fileKey(f))) {
-        // may already be in oneSideOnly — upgrade note only when incomplete handled
-      }
-    }
-  }
-
-  // Refuse MD5↔SHA-256 false friends: if same path/name but different algo, 未確認
+  // Flag MD5↔SHA-256 same name+size as 未確認 (never mix)
   const leftAlgoByNameSize = new Map();
   for (const f of left.files) {
+    if (isNativeOrShortcut(f)) continue;
     const nk = nameSizeKey(f);
     const algo = normalizeChecksumAlgo(f.checksumAlgo);
     if (!nk || !algo) continue;
     leftAlgoByNameSize.set(nk, algo);
   }
   for (const f of right.files) {
+    if (isNativeOrShortcut(f)) continue;
     const nk = nameSizeKey(f);
     const algo = normalizeChecksumAlgo(f.checksumAlgo);
     if (!nk || !algo) continue;
@@ -288,11 +408,7 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
         class: CROSS_CLASS.UNCONFIRMED,
         reason: 'checksum_algo_mismatch',
         reasonJa: 'MD5とSHA-256を混ぜて判定しないため未確認',
-        member: {
-          ...f,
-          side: 'right',
-          protected: isCrossProtected(f).protected,
-        },
+        member: annotateProtect(f, 'right'),
         leftAlgo: other,
         rightAlgo: algo,
       });
@@ -304,10 +420,14 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
     right,
     exactGroups,
     nameSizeGroups,
+    md5CandidateGroups,
     oneSideOnly,
     unconfirmed,
+    held,
     bothComplete,
   });
+
+  const allCandidates = [...md5CandidateGroups, ...nameSizeGroups];
 
   return {
     left: { provider: left.provider, complete: left.complete, fileCount: left.files.length },
@@ -319,37 +439,45 @@ export function crossCompare(leftSurvey, rightSurvey, options = {}) {
     bothSurveysComplete: bothComplete,
     classifications: {
       bothExact: exactGroups,
-      nameSizeCandidates: nameSizeGroups,
+      nameSizeCandidates: allCandidates,
+      md5Candidates: md5CandidateGroups,
       oneSideOnly: bothComplete ? oneSideOnly : [],
+      nativeOrShortcut,
+      held,
       unconfirmed: bothComplete
         ? unconfirmed
         : [
             ...unconfirmed,
-            // When incomplete, one-side leftovers are already in unconfirmed
           ],
     },
-    // Convenience flat counts
     counts: {
       bothExact: exactGroups.length,
-      nameSizeCandidates: nameSizeGroups.length,
+      nameSizeCandidates: allCandidates.length,
+      md5Candidates: md5CandidateGroups.length,
       oneSideOnly: bothComplete ? oneSideOnly.length : 0,
+      nativeOrShortcut: nativeOrShortcut.length,
+      held: held.length,
       unconfirmed: unconfirmed.length,
     },
     capacity,
     notes: [
-      '完全一致は同一アルゴリズムのチェックサムのみ（MD5とSHA-256は混ぜない）。',
-      '名前と大きさの一致は候補（疑い）。',
-      '片側のみは両側の調査完了時のみ確定。未完了は未確認。',
-      '保護対象は削減見込みから除外。',
+      '完全一致(both_exact)は SHA-256（64桁hex）かつ大きさが一致する場合のみ。',
+      'MD5一致は候補であり完全一致にしない。',
+      'ハッシュ種別の推測（SHA→SHA-256）はしない。',
+      '大きさ null は 0 とみなさない。',
+      'Googleドキュメント／ショートカットは別扱い。',
+      '保護判定失敗は保留。調査未完了は未確認。',
       '削除・移行は行わない。',
     ],
   };
 }
 
 function reclaimableFromExactGroup(group) {
-  const size = Number(group.logical_size) || 0;
-  const unprotected = (group.members || []).filter((m) => !m.protected);
-  // Cross-side: keep one overall if 2+ unprotected
+  const size = finiteSizeOrNull(group.logical_size);
+  if (size == null) return 0;
+  const unprotected = (group.members || []).filter(
+    (m) => !m.protected && !m.held,
+  );
   if (unprotected.length < 2) return 0;
   return size * (unprotected.length - 1);
 }
@@ -359,40 +487,46 @@ function buildCrossCapacity({
   right,
   exactGroups,
   nameSizeGroups,
+  md5CandidateGroups,
   oneSideOnly,
   unconfirmed,
+  held,
   bothComplete,
 }) {
   const sumLogical = (files) =>
-    files.reduce((acc, f) => acc + (Number(f.logicalSize) || 0), 0);
+    files.reduce((acc, f) => {
+      const s = finiteSizeOrNull(f.logicalSize);
+      return acc + (s == null ? 0 : s);
+    }, 0);
 
   let protectedLogicalBytes = 0;
   let protectedFileCount = 0;
+  let heldFileCount = 0;
   for (const f of [...left.files, ...right.files]) {
-    if (isCrossProtected(f).protected) {
-      protectedLogicalBytes += Number(f.logicalSize) || 0;
+    const prot = isCrossProtected(f);
+    if (prot.protected) {
+      const s = finiteSizeOrNull(f.logicalSize);
+      protectedLogicalBytes += s == null ? 0 : s;
       protectedFileCount += 1;
+      if (prot.held) heldFileCount += 1;
     }
   }
 
   let shaExactReclaimable = 0;
-  let md5ExactReclaimable = 0;
   for (const g of exactGroups) {
-    const reclaim = reclaimableFromExactGroup(g);
-    if (g.checksumAlgo === 'sha256') shaExactReclaimable += reclaim;
-    else if (g.checksumAlgo === 'md5') md5ExactReclaimable += reclaim;
+    shaExactReclaimable += reclaimableFromExactGroup(g);
   }
 
   let suspectReclaimable = 0;
-  for (const g of nameSizeGroups) {
-    const size = Number(g.logical_size) || 0;
-    const unprotected = (g.members || []).filter((m) => !m.protected);
+  for (const g of [...nameSizeGroups, ...md5CandidateGroups]) {
+    const size = finiteSizeOrNull(g.logical_size);
+    if (size == null) continue;
+    const unprotected = (g.members || []).filter((m) => !m.protected && !m.held);
     if (unprotected.length >= 2) {
       suspectReclaimable += size * (unprotected.length - 1);
     }
   }
 
-  // Confirmed = SHA-256 exact only (MD5 exact is informational, not confirmed)
   const confirmed = shaExactReclaimable;
 
   return {
@@ -400,24 +534,48 @@ function buildCrossCapacity({
     rightLogicalBytes: sumLogical(right.files),
     protectedLogicalBytes,
     protectedFileCount,
+    heldFileCount,
     oneSideOnlyCount: bothComplete ? oneSideOnly.length : 0,
     unconfirmedCount: unconfirmed.length,
+    heldCount: held.length,
     reclaimable: {
       shaExact: shaExactReclaimable,
-      md5Exact: md5ExactReclaimable,
+      md5Exact: 0, // MD5 never confirmed exact
+      md5Candidate: (() => {
+        let n = 0;
+        for (const g of md5CandidateGroups) {
+          const size = finiteSizeOrNull(g.logical_size);
+          if (size == null) continue;
+          const unprotected = (g.members || []).filter(
+            (m) => !m.protected && !m.held,
+          );
+          if (unprotected.length >= 2) n += size * (unprotected.length - 1);
+        }
+        return n;
+      })(),
       suspect: suspectReclaimable,
       confirmed,
-      // similar never included
       similar: 0,
     },
     buckets: {
-      sha_exact: { groups: exactGroups.filter((g) => g.checksumAlgo === 'sha256').length, reclaimableBytes: shaExactReclaimable },
-      md5_exact: { groups: exactGroups.filter((g) => g.checksumAlgo === 'md5').length, reclaimableBytes: md5ExactReclaimable },
-      suspect: { groups: nameSizeGroups.length, reclaimableBytes: suspectReclaimable },
+      sha_exact: {
+        groups: exactGroups.length,
+        reclaimableBytes: shaExactReclaimable,
+      },
+      md5_exact: { groups: 0, reclaimableBytes: 0 },
+      md5_candidate: {
+        groups: md5CandidateGroups.length,
+        reclaimableBytes: 0,
+      },
+      suspect: {
+        groups: nameSizeGroups.length + md5CandidateGroups.length,
+        reclaimableBytes: suspectReclaimable,
+      },
+      held: { items: held.length + heldFileCount },
       unconfirmed: { items: unconfirmed.length },
     },
     judgmentNote:
-      '確定削減見込み(confirmed)は同一アルゴリズム SHA-256 完全一致のみ。類似は含めない。',
+      '確定削減見込み(confirmed)は SHA-256 完全一致（hex+size）のみ。MD5・類似は含めない。保護失敗は保留。',
   };
 }
 

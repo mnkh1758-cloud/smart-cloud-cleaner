@@ -1,7 +1,7 @@
 {
   "name": "smart-cloud-cleaner",
   "version": "0.9.0",
-  "description": "Smart Cleaner — Windows distribute + Drive mock (GOAL-06)",
+  "description": "Smart Cleaner — GOAL-06 LIVE read-only Drive OAuth plumbing",
   "private": true,
   "type": "module",
   "main": "src/server.js",
@@ -15,7 +15,7 @@
     "package": "node scripts/package-release.mjs",
     "package:minimal": "node scripts/package-minimal.mjs",
     "smoke:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-setup.ps1",
-    "test": "node --test --test-concurrency=1 --test-timeout=120000 test/scc01.test.js test/scc01r1-02.test.js test/g01.test.js test/g02.test.js test/g03.test.js test/g04.test.js test/g05.test.js test/g05f.test.js test/g06a.test.js test/g06-drive.test.js",
+    "test": "node --test --test-concurrency=1 --test-timeout=120000 test/scc01.test.js test/scc01r1-02.test.js test/g01.test.js test/g02.test.js test/g03.test.js test/g04.test.js test/g05.test.js test/g05f.test.js test/g06a.test.js test/g06-drive.test.js test/g06l.test.js",
     "test:perf": "node --test --test-concurrency=1 --test-timeout=600000 test/g05-perf.test.js"
   },
   "engines": {

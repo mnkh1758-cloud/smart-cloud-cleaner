@@ -39,6 +39,9 @@ export function resolveThumbByIds(scanRunId, fileId) {
  * Resolve a safe image path (testdata or active consent scope).
  */
 export function resolveThumbPath(raw) {
+  if (String(raw || '').startsWith('gdrive:')) {
+    throw new Error('Googleドライブのサムネイル取得（内容DL）はしません');
+  }
   const abs = assertImageAnalysisAllowed(raw);
   if (!isSupportedImagePath(abs)) {
     throw new Error('画像以外は表示できません');
