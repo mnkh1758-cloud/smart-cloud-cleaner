@@ -33,7 +33,7 @@ namespace SmartCleanerSetup
                 }
                 // Payload integrity: refuse empty/tiny zip (size alone insufficient without SHA sibling)
                 long zipLen = new FileInfo(zipPath).Length;
-                if (zipLen < 1_000_000)
+                if (zipLen < 1000000)
                 {
                     Fail(silent, "payload zip が小さすぎます（破損の可能性）。size=" + zipLen);
                     return 1;

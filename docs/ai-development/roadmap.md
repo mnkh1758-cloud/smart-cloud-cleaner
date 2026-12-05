@@ -1,31 +1,20 @@
 # Smart Cleaner — ロードマップ
 
-基準コミット: `8567196`（GOAL 04 完了）→ GOAL 05 で更新
+## GOAL 05（完了）
 
-## GOAL 04（完了）
+同梱 Node + Setup.exe 配布経路（GOAL 05 FINAL で完成）。
 
-規模対応・testdata 隔離・推奨（SHA のみ）。
+## GOAL 06（完了）
 
-## GOAL 05（実施中）
-
-| 単位 | 内容 |
-|------|------|
-| G05-A | 隔離: keep/remove SHA・実行直前再ハッシュ・path-only 拒否・履歴整合・未解決 realpath 拒否・容量 SHA≠pixel・推奨強化 |
-| G05-B | 索引類似の軽微修正・デコード 100/1k・`npm test` と `test:perf` 分離・正直な N |
-| G05-C | 同梱 Node + VBS/ランチャー（Electron なし）・二重起動/ポート安全・JP かんたん UI 維持 |
-| G05-D | `SmartCleaner_Setup.exe` → `dist/release/`・per-user LOCALAPPDATA データ・開発 API 除去 |
-| G05-E | 隔離インストールスモーク・更新/アンインストール手順・未署名明記 |
-| G05-F | 最終報告・docs・main push。GOAL 06 / 実整理は承認待ちで停止 |
-
-## GOAL 06（実施中）
-
-| 単位 | 内容 |
-|------|------|
-| G06-A/F | Windows 配布残り・npm test ハング・Setup/smoke/launch（Windows worker） |
-| G06-C | Google Drive 読み取り専用 StorageProvider + モック API |
-| G06-D | OneDrive ↔ Drive 横断比較（既存重複エンジン流用） |
-| G06-E | かんたん JP UI（Googleドライブ / 比べる・未接続） |
+| 単位 | 内容 | 結果 |
+|------|------|------|
+| G06-A | npm hang 修正・Setup 所有/junction/shortcut・smoke/launch 分離 | PASS |
+| G06-B | 実データ読取準備のみ（フォルダ未指定） | NOT RUN |
+| G06-C | Google Drive 読み取り専用 + モック API | PASS |
+| G06-D | OneDrive ↔ Drive ↔ local 横断比較 | PASS |
+| G06-E | かんたん JP UI（Googleドライブ / 比べる） | PASS |
+| G06-F | フル npm test・Bundle 再生成・報告・main push | PASS |
 
 ## GOAL 07 以降
 
-定義・開始は GOAL 06 最終報告のユーザー承認後。
+定義・開始はユーザー承認後。実整理は別承認。
