@@ -125,10 +125,26 @@ function migrate(database) {
   if (!cols.includes('sha256')) {
     database.exec(`ALTER TABLE files ADD COLUMN sha256 TEXT`);
   }
+  if (!cols.includes('image_width')) {
+    database.exec(`ALTER TABLE files ADD COLUMN image_width INTEGER`);
+  }
+  if (!cols.includes('image_height')) {
+    database.exec(`ALTER TABLE files ADD COLUMN image_height INTEGER`);
+  }
+  if (!cols.includes('image_ahash')) {
+    database.exec(`ALTER TABLE files ADD COLUMN image_ahash TEXT`);
+  }
+  if (!cols.includes('image_pixel_sha256')) {
+    database.exec(`ALTER TABLE files ADD COLUMN image_pixel_sha256 TEXT`);
+  }
+  if (!cols.includes('image_color_bucket')) {
+    database.exec(`ALTER TABLE files ADD COLUMN image_color_bucket TEXT`);
+  }
 
   database.exec(`
     CREATE INDEX IF NOT EXISTS idx_files_norm ON files(scan_run_id, normalized_key);
     CREATE INDEX IF NOT EXISTS idx_files_sha ON files(scan_run_id, sha256);
+    CREATE INDEX IF NOT EXISTS idx_files_ahash ON files(scan_run_id, image_ahash);
   `);
 
   database
@@ -136,7 +152,7 @@ function migrate(database) {
       `INSERT INTO meta(key, value) VALUES(?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
     )
-    .run('schema_version', '2');
+    .run('schema_version', '3');
   database
     .prepare(
       `INSERT INTO meta(key, value) VALUES(?, ?)

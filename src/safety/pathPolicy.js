@@ -38,23 +38,31 @@ export function assertWritablePath(targetPath, label = 'path') {
 }
 
 /**
- * Content-read / SHA-256 is only allowed under dedicated test data (or explicit allowlist).
+ * Content-read / SHA-256 / image analysis is only allowed under dedicated test data.
  * Real OneDrive roots are never allowed.
  */
-export function assertContentReadAllowed(targetPath) {
+export function assertContentReadAllowed(targetPath, purpose = '内容読み取り') {
   const abs = path.resolve(targetPath);
   if (isUnder(config.testDataDir, abs)) return abs;
 
   const od = config.oneDriveRoot && path.resolve(config.oneDriveRoot);
   if (od && isUnder(od, abs)) {
     throw new Error(
-      '実 OneDrive パスへの内容読み取り／SHA-256 は SCC-01 で禁止されています',
+      `実 OneDrive パスへの${purpose}は禁止されています（testdata のみ）`,
     );
   }
   throw new Error(
-    `内容読み取り拒否: 専用テストデータ配下のみ許可: ${abs}`,
+    `${purpose}拒否: 専用テストデータ配下のみ許可: ${abs}`,
   );
 }
+
+/** Image decode / aHash / pixel hash — same hard gate as content read. */
+export function assertImageAnalysisAllowed(targetPath) {
+  return assertContentReadAllowed(targetPath, '画像解析');
+}
+
+/** Server must never start a real investigation by itself. */
+export const AUTO_SCAN_ON_START = false;
 
 /**
  * Metadata scan roots:

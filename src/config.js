@@ -7,7 +7,7 @@ export const APP_ROOT = path.resolve(__dirname, '..');
 
 export const config = {
   appName: 'Smart Cloud Cleaner',
-  phase: 'SCC-01',
+  phase: 'SCC-02',
   host: '127.0.0.1',
   port: Number(process.env.SCC_PORT || 8787),
   appRoot: APP_ROOT,
@@ -15,7 +15,9 @@ export const config = {
   logsDir: path.join(APP_ROOT, 'logs'),
   reportsDir: path.join(APP_ROOT, 'reports'),
   testDataDir: path.join(APP_ROOT, 'testdata'),
-  dbPath: path.join(APP_ROOT, 'data', 'app.sqlite'),
+  dbPath: process.env.SCC_DB_PATH
+    ? path.resolve(process.env.SCC_DB_PATH)
+    : path.join(APP_ROOT, 'data', 'app.sqlite'),
   oneDriveRoot:
     process.env.OneDrive ||
     process.env.OneDriveConsumer ||

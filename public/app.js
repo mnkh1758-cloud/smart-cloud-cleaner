@@ -11,6 +11,7 @@ const els = {
   btnTest: document.getElementById('btn-scan-test'),
   btnL1: document.getElementById('btn-l1'),
   btnSha: document.getElementById('btn-sha'),
+  btnImage: document.getElementById('btn-image'),
   btnReport: document.getElementById('btn-report'),
   btnProtect: document.getElementById('btn-protect-add'),
   state: document.getElementById('scan-state'),
@@ -94,8 +95,10 @@ function render(data) {
 
   els.safety.innerHTML = [
     `待受: ${data.safety?.bind || '不明'}`,
+    '起動時自動調査: なし',
     'ファイル内容の読み取り: 実 OneDrive ではなし',
     `ハッシュ: ${data.safety?.hashing || '制限付き'}`,
+    `画像解析: ${data.safety?.imageAnalysis || '制限付き'}`,
     '削除・移動・改名なし',
     'Google 接続なし',
     `書き込み先: ${(data.safety?.writeRoots || []).join(', ')}`,
@@ -116,10 +119,11 @@ function render(data) {
   const groups = [
     ...(data.duplicates?.l1 || []).map((g) => ({ ...g, level: 'L1' })),
     ...(data.duplicates?.l3 || []).map((g) => ({ ...g, level: 'L3' })),
+    ...(data.duplicates?.l4 || []).map((g) => ({ ...g, level: 'L4' })),
   ];
   els.dupSummary.textContent = groups.length
     ? `${groups.length} グループ（表示は最大分）`
-    : '未生成（L1 / SHA-256 ボタンで作成）';
+    : '未生成（L1 / SHA-256 / 画像類似 ボタンで作成）';
   els.dupBody.innerHTML = groups.length
     ? groups
         .map(
@@ -154,6 +158,7 @@ function render(data) {
   els.btnTest.disabled = busy;
   els.btnL1.disabled = busy || !latest?.id;
   els.btnSha.disabled = busy || !latest?.id;
+  els.btnImage.disabled = busy || !latest?.id;
   els.btnReport.disabled = busy || !latest?.id;
   els.state.textContent = data.scanning
     ? 'スキャン実行中…'
@@ -218,6 +223,20 @@ els.btnSha.addEventListener('click', async () => {
       body: JSON.stringify({}),
     });
     els.state.textContent = `L3: ${data.built?.groupCount ?? 0} グループ（hashed ${data.built?.hashed ?? 0} / skipped ${data.built?.skipped ?? 0}）`;
+  } catch (err) {
+    els.state.textContent = String(err.message || err);
+  } finally {
+    await loadDashboard();
+  }
+});
+
+els.btnImage.addEventListener('click', async () => {
+  try {
+    const data = await api('/api/duplicates/image', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    els.state.textContent = `L4: ${data.built?.groupCount ?? 0} グループ（analyzed ${data.built?.analyzed ?? 0} / skipped ${data.built?.skipped ?? 0}）`;
   } catch (err) {
     els.state.textContent = String(err.message || err);
   } finally {

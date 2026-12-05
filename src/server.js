@@ -11,9 +11,18 @@ import {
 } from './db.js';
 import { OneDriveProvider } from './providers/OneDriveProvider.js';
 import { isScanning, runScan, runTestDataScan } from './scanner/runScan.js';
-import { ensureAppDirs, classifyScanRoot } from './safety/pathPolicy.js';
+import {
+  AUTO_SCAN_ON_START,
+  ensureAppDirs,
+  classifyScanRoot,
+} from './safety/pathPolicy.js';
+import { criticalSafetyChecklist } from './safety/criticalSafety.js';
 import { buildL1Groups, listL1Groups } from './duplicates/l1.js';
 import { buildExactHashGroups, listExactGroups } from './duplicates/exact.js';
+import {
+  buildImageSimilarGroups,
+  listImageSimilarGroups,
+} from './duplicates/imageSimilar.js';
 import {
   addProtectRule,
   listProtectRules,
@@ -23,6 +32,10 @@ import { buildCapacityReport, writeCapacityReport } from './report/capacity.js';
 
 ensureAppDirs();
 getDb();
+
+if (AUTO_SCAN_ON_START) {
+  throw new Error('安全性違反: 起動時自動スキャンは禁止です');
+}
 
 const app = express();
 const csrfToken = crypto.randomBytes(24).toString('hex');
@@ -66,12 +79,14 @@ app.get('/api/dashboard', (_req, res) => {
   let recent = [];
   let l1 = [];
   let l3 = [];
+  let l4 = [];
   let capacity = null;
   if (latest?.id) {
     locality = countByLocality(latest.id);
     recent = listRecentFiles(latest.id, 30);
     l1 = listL1Groups(latest.id, 20);
     l3 = listExactGroups(latest.id, 20);
+    l4 = listImageSimilarGroups(latest.id, 20);
     try {
       capacity = buildCapacityReport(latest.id);
     } catch {
@@ -85,9 +100,12 @@ app.get('/api/dashboard', (_req, res) => {
       bind: '127.0.0.1 only',
       contentRead: false,
       hashing: 'testdata-only',
+      imageAnalysis: 'testdata-artificial-bmp-only',
       deleteMoveRename: false,
       google: false,
+      autoScanOnStart: AUTO_SCAN_ON_START,
       writeRoots: ['data', 'logs', 'reports', 'testdata'],
+      critical: criticalSafetyChecklist(),
     },
     provider: {
       id: provider.id,
@@ -99,7 +117,7 @@ app.get('/api/dashboard', (_req, res) => {
     latestScan: latest || null,
     locality,
     recent,
-    duplicates: { l1, l3 },
+    duplicates: { l1, l3, l4 },
     protectRules: listProtectRules(),
     capacity,
   });
@@ -227,11 +245,35 @@ app.post('/api/report/capacity', requireCsrf, (req, res) => {
   }
 });
 
+app.post('/api/duplicates/image', requireCsrf, (req, res) => {
+  try {
+    const scanRunId = Number(req.body?.scanRunId) || getLatestScanSummary()?.id;
+    if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
+    const row =
+      getDb().prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId) ||
+      getLatestScanSummary();
+    if (!row) return res.status(400).json({ error: 'スキャンがありません' });
+    const classified = classifyScanRoot(row.root_path);
+    if (!classified.contentHashAllowed) {
+      return res.status(403).json({
+        error: '画像解析は専用テストデータスキャンに対してのみ許可されています',
+      });
+    }
+    const built = buildImageSimilarGroups(scanRunId, {
+      threshold: req.body?.threshold,
+    });
+    const groups = listImageSimilarGroups(scanRunId, 50);
+    res.json({ ok: true, built, groups });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
 app.post('/api/forbidden-actions/:action', requireCsrf, (req, res) => {
   const action = req.params.action;
   audit('blocked_action', { action });
   res.status(403).json({
-    error: `SCC-01 では「${action}」は禁止されています`,
+    error: `SCC-02 では「${action}」は禁止されています`,
   });
 });
 
@@ -240,6 +282,12 @@ app.listen(config.port, config.host, () => {
   console.log(`${config.appName} ${config.phase}`);
   console.log(`管理画面: ${url}`);
   console.log(`DB: ${config.dbPath}`);
-  console.log('Bind: 127.0.0.1 のみ / 削除・改名なし / SHA-256 は testdata のみ');
-  audit('server_start', { url, phase: config.phase });
+  console.log(
+    'Bind: 127.0.0.1 のみ / 削除・改名なし / 起動時自動調査なし / SHA・画像は testdata のみ',
+  );
+  audit('server_start', {
+    url,
+    phase: config.phase,
+    autoScanOnStart: AUTO_SCAN_ON_START,
+  });
 });

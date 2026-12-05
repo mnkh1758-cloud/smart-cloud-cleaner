@@ -9,6 +9,8 @@ reports/*.json
 *.tmp
 .env
 .env.*
-# keep testdata structure; ignore accidental large blobs
+# keep testdata structure; ignore generated fixtures / accidental large blobs
 testdata/**/*.bin
 testdata/**/*.zip
+testdata/images/*.bmp
+testdata/duplicates/**

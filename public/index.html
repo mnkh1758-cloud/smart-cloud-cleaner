@@ -9,9 +9,9 @@
 <body>
   <div class="page">
     <header class="hero">
-      <p class="eyebrow">localhost のみ · SCC-01</p>
+      <p class="eyebrow">localhost のみ · SCC-02</p>
       <h1>Smart Cloud Cleaner</h1>
-      <p class="lede">重複判定基盤（メタデータ・正規化・L1・testdata のみ SHA-256）。削除・改名・実 OneDrive ハッシュはしません。</p>
+      <p class="lede">重複判定＋人工 BMP 画像類似（testdata のみ）。削除・改名・実 OneDrive 内容解析はしません。起動だけでは調査を開始しません。</p>
     </header>
 
     <section class="panel" id="status-panel">
@@ -22,10 +22,11 @@
         <button type="button" id="btn-scan-test" class="secondary">テストデータスキャン</button>
         <button type="button" id="btn-l1" class="secondary">L1 候補生成</button>
         <button type="button" id="btn-sha" class="secondary">testdata SHA-256</button>
+        <button type="button" id="btn-image" class="secondary">testdata 画像類似</button>
         <button type="button" id="btn-report" class="secondary">容量レポート保存</button>
         <span id="scan-state" class="muted"></span>
       </div>
-      <p class="note">実 OneDrive は属性のみ。SHA-256 は専用 testdata 配下のみ許可されます。</p>
+      <p class="note">実 OneDrive は属性のみ。SHA-256 / 画像解析は専用 testdata の人工データのみ許可されます。</p>
     </section>
 
     <section class="panel">
