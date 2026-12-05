@@ -17,6 +17,15 @@
 | G05-E | 隔離インストールスモーク・更新/アンインストール手順・未署名明記 |
 | G05-F | 最終報告・docs・main push。GOAL 06 / 実整理は承認待ちで停止 |
 
-## GOAL 06 以降
+## GOAL 06（実施中）
 
-定義・開始は GOAL 05 最終報告のユーザー承認後。本ファイルでは着手しない。
+| 単位 | 内容 |
+|------|------|
+| G06-A/F | Windows 配布残り・npm test ハング・Setup/smoke/launch（Windows worker） |
+| G06-C | Google Drive 読み取り専用 StorageProvider + モック API |
+| G06-D | OneDrive ↔ Drive 横断比較（既存重複エンジン流用） |
+| G06-E | かんたん JP UI（Googleドライブ / 比べる・未接続） |
+
+## GOAL 07 以降
+
+定義・開始は GOAL 06 最終報告のユーザー承認後。

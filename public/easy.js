@@ -12,6 +12,7 @@ const state = {
   testDataDir: '',
   oneDriveRoot: '',
   lastScanRunId: null,
+  googleDrive: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -114,6 +115,14 @@ function enterPlace(place) {
   state.folders = [];
   state.files = [];
   state.reference = null;
+  if (place === 'googledrive') {
+    openGoogleDrivePanel();
+    return;
+  }
+  if (place === 'compare-od-gd') {
+    openCrossComparePanel();
+    return;
+  }
   if (place === 'files') {
     state.modeId = 'C';
   } else if (place === 'folder' || place === 'onedrive' || place === 'usb') {
@@ -124,11 +133,87 @@ function enterPlace(place) {
   show('step-select');
 }
 
+function renderCloudSafety(lines) {
+  const list = $('cloud-safety-list');
+  list.innerHTML = (lines || [])
+    .map((line) => `<li>${escapeHtml(line)}</li>`)
+    .join('');
+}
+
+async function openGoogleDrivePanel() {
+  try {
+    const data = await api('/api/google-drive/status');
+    state.googleDrive = data;
+    $('cloud-title').textContent = 'Googleドライブ';
+    $('cloud-status').textContent = data.labelJa || '未接続';
+    renderCloudSafety(
+      data.safety || [
+        '調べるだけです',
+        '無断でダウンロードしません',
+        '削除・移行ボタンはありません',
+      ],
+    );
+    $('cloud-compare-box').classList.add('hidden');
+    $('cloud-compare-box').innerHTML = '';
+    const badge = $('gdrive-badge');
+    if (badge) {
+      badge.textContent = data.labelJa || '未接続';
+      badge.classList.toggle('ok', data.connected === true);
+    }
+    show('step-cloud');
+  } catch (err) {
+    alert(String(err.message || err));
+  }
+}
+
+async function openCrossComparePanel() {
+  try {
+    $('cloud-title').textContent = 'ワンドライブとGoogleドライブを比べる';
+    const data = await api('/api/compare/cross', {
+      method: 'POST',
+      body: JSON.stringify({ mockConnected: false }),
+    });
+    $('cloud-status').textContent = data.labelJa || data.status || '未接続';
+    renderCloudSafety([
+      data.message || '調べるだけです。無断でダウンロードしません。',
+      '削除・移行はできません',
+      '実整理は無効です',
+    ]);
+    const box = $('cloud-compare-box');
+    if (data.compare) {
+      const c = data.compare.counts || {};
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <h3>比較の要約</h3>
+        <ul class="plain-list">
+          <li>同じ内容（同一方式）: ${escapeHtml(String(c.bothExact ?? 0))}</li>
+          <li>名前と大きさの候補: ${escapeHtml(String(c.nameSizeCandidates ?? 0))}</li>
+          <li>片側のみ: ${escapeHtml(String(c.oneSideOnly ?? 0))}</li>
+          <li>未確認: ${escapeHtml(String(c.unconfirmed ?? 0))}</li>
+        </ul>`;
+    } else {
+      box.classList.remove('hidden');
+      box.innerHTML =
+        '<p class="soft">Googleドライブは未接続のため、比較はまだできません。</p>';
+    }
+    show('step-cloud');
+  } catch (err) {
+    alert(String(err.message || err));
+  }
+}
+
 async function boot() {
   const dash = await api('/api/dashboard');
   state.csrf = dash.csrfToken;
   state.testDataDir = dash.testDataDir || '';
   state.oneDriveRoot = dash.provider?.root?.path || '';
+  state.googleDrive = dash.googleDrive || null;
+  const badge = $('gdrive-badge');
+  if (badge) {
+    const label = dash.googleDrive?.root?.labelJa || '未接続';
+    badge.textContent = label;
+    badge.classList.toggle('ok', dash.googleDrive?.root?.connected === true);
+  }
   const modes = await api('/api/modes');
   state.modes = modes.modes || [];
 
@@ -205,6 +290,7 @@ for (const btn of document.querySelectorAll('.place-card')) {
 
 $('btn-back-home').addEventListener('click', () => show('step-home'));
 $('btn-back-select').addEventListener('click', () => show('step-select'));
+$('btn-cloud-back').addEventListener('click', () => show('step-home'));
 $('btn-again').addEventListener('click', () => {
   state.confirm = null;
   state.allowContentAnalysis = false;

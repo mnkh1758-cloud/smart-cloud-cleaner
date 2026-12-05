@@ -55,7 +55,7 @@ function waitJobDone(maxMs = 60000) {
 test('G04-A: 開始フラグだけでは同意を発行しない／保存同意を検証', async () => {
   isolateDb();
   clearAllConsents();
-  assert.match(config.phase, /^GOAL-0[45]$/);
+  assert.match(config.phase, /^GOAL-0[4-6]$/);
 
   const fakeRoot = path.join(config.dataDir, 'g04-consent-root');
   fs.mkdirSync(fakeRoot, { recursive: true });

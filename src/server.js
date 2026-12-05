@@ -10,6 +10,12 @@ import {
   listRecentFiles,
 } from './db.js';
 import { OneDriveProvider } from './providers/OneDriveProvider.js';
+import { GoogleDriveProvider } from './providers/GoogleDriveProvider.js';
+import {
+  MockGoogleDriveApi,
+  defaultMockDriveFiles,
+} from './providers/mockGoogleDriveApi.js';
+import { crossCompare } from './compare/crossCompare.js';
 import { isScanning, runScan, runTestDataScan } from './scanner/runScan.js';
 import {
   AUTO_SCAN_ON_START,
@@ -105,10 +111,126 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/modes', (_req, res) => {
+  const gdrive = new GoogleDriveProvider();
+  const root = gdrive.detectRoot();
   res.json({
     modes: listModes(),
-    google: { available: false, note: '将来の予定です' },
+    google: {
+      available: true,
+      mock: true,
+      connected: root.connected,
+      status: root.status,
+      labelJa: root.labelJa,
+      scope: root.scope,
+      note: 'モックのみ。実 OAuth なし。調べるだけ／無断ダウンロードしません。',
+    },
   });
+});
+
+app.get('/api/google-drive/status', (_req, res) => {
+  const gdrive = new GoogleDriveProvider();
+  const root = gdrive.detectRoot();
+  res.json({
+    ok: true,
+    provider: gdrive.id,
+    displayName: gdrive.displayName,
+    preferredScope: gdrive.preferredScope,
+    ...root,
+    safety: [
+      '調べるだけです',
+      '無断でダウンロードしません',
+      '削除・移行ボタンはありません',
+      '実 OAuth は未接続（モック）',
+    ],
+    realOrganizeEnabled: false,
+  });
+});
+
+/**
+ * Cross-compare OneDrive-like survey ↔ Google Drive mock survey.
+ * Body may supply left/right surveys; otherwise uses mock Drive metadata
+ * and an empty incomplete OneDrive side → 未確認.
+ */
+app.post('/api/compare/cross', requireCsrf, async (req, res) => {
+  try {
+    const body = req.body || {};
+    let right = body.right || null;
+    let left = body.left || null;
+
+    if (!right) {
+      const api = new MockGoogleDriveApi({
+        connected: body.mockConnected === true,
+        pageSize: Number(body.pageSize) || 3,
+        files: Array.isArray(body.mockFiles)
+          ? body.mockFiles
+          : defaultMockDriveFiles(),
+      });
+      const gdrive = new GoogleDriveProvider(api);
+      const status = gdrive.detectRoot();
+      if (!status.connected) {
+        return res.json({
+          ok: true,
+          status: '未接続',
+          labelJa: '未接続',
+          mock: true,
+          message:
+            'Googleドライブは未接続です（モック）。調べるだけ／無断ダウンロードしません。',
+          compare: null,
+          realOrganizeEnabled: false,
+          deleteMigrateEnabled: false,
+        });
+      }
+      const files = [];
+      const summary = await gdrive.enumerateMetadata(
+        { maxEntries: body.maxEntries || 5000 },
+        (e) => {
+          if (!e.isDir) files.push(e);
+        },
+      );
+      right = {
+        provider: 'google_drive',
+        complete: summary.complete === true,
+        files: files.map((f) => ({
+          id: f.remoteId || f.path,
+          path: f.path,
+          name: f.name,
+          logicalSize: f.logicalSize,
+          checksumAlgo: f.checksumAlgo,
+          checksum: f.checksum,
+          mimeType: f.mimeType,
+          isNativeGoogleDoc: f.isNativeGoogleDoc,
+          isShortcut: f.isShortcut,
+          locality: f.locality,
+        })),
+      };
+    }
+
+    if (!left) {
+      left = {
+        provider: body.leftProvider || 'onedrive',
+        complete: false,
+        files: [],
+      };
+    }
+
+    const compare = crossCompare(left, right);
+    res.json({
+      ok: true,
+      status: 'compared',
+      labelJa: '比較結果（削除・移行なし）',
+      mock: true,
+      message: '調べるだけです。無断でダウンロードしません。',
+      compare,
+      realOrganizeEnabled: false,
+      deleteMigrateEnabled: false,
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({
+      ok: false,
+      error: String(err.message || err),
+      code: err.code || null,
+    });
+  }
 });
 
 app.get('/api/history', (_req, res) => {
@@ -361,7 +483,7 @@ app.get('/api/dashboard', (_req, res) => {
       imageAnalysis: 'testdata-or-consented-session',
       imageFormats: supportedImageExts(),
       deleteMoveRename: false,
-      google: false,
+      google: 'mock-metadata-readonly',
       autoScanOnStart: AUTO_SCAN_ON_START,
       writeRoots: ['data', 'logs', 'reports', 'testdata'],
       critical: crit,
@@ -376,6 +498,16 @@ app.get('/api/dashboard', (_req, res) => {
       name: provider.displayName,
       root,
     },
+    googleDrive: (() => {
+      const gd = new GoogleDriveProvider();
+      const gdRoot = gd.detectRoot();
+      return {
+        id: gd.id,
+        name: gd.displayName,
+        root: gdRoot,
+        preferredScope: gd.preferredScope,
+      };
+    })(),
     testDataDir: config.testDataDir,
     scanning: isScanning(),
     job: getJobState(),
