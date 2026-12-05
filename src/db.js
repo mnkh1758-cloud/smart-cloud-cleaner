@@ -147,18 +147,55 @@ function migrate(database) {
     CREATE INDEX IF NOT EXISTS idx_files_ahash ON files(scan_run_id, image_ahash);
   `);
 
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS scan_checkpoints (
+      scan_run_id INTEGER PRIMARY KEY,
+      phase TEXT NOT NULL,
+      detail TEXT,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(scan_run_id) REFERENCES scan_runs(id) ON DELETE CASCADE
+    );
+  `);
+
   database
     .prepare(
       `INSERT INTO meta(key, value) VALUES(?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
     )
-    .run('schema_version', '4');
+    .run('schema_version', '5');
   database
     .prepare(
       `INSERT INTO meta(key, value) VALUES(?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
     )
     .run('phase', config.phase);
+}
+
+/** Persist scan phase checkpoint (GOAL 04-C). */
+export function setScanCheckpoint(scanRunId, detail = {}) {
+  if (!scanRunId) return;
+  const phase = detail.phase || 'unknown';
+  getDb()
+    .prepare(
+      `INSERT INTO scan_checkpoints(scan_run_id, phase, detail, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(scan_run_id) DO UPDATE SET
+         phase=excluded.phase,
+         detail=excluded.detail,
+         updated_at=excluded.updated_at`,
+    )
+    .run(
+      scanRunId,
+      phase,
+      JSON.stringify(detail),
+      new Date().toISOString(),
+    );
+}
+
+export function getScanCheckpoint(scanRunId) {
+  return getDb()
+    .prepare(`SELECT * FROM scan_checkpoints WHERE scan_run_id = ?`)
+    .get(scanRunId);
 }
 
 export function audit(action, detail) {

@@ -215,6 +215,8 @@ export async function runExactRootScan(roots, options = {}) {
   if (scanning) throw new Error('スキャンは既に実行中です');
   const list = (roots || []).map((r) => path.resolve(r));
   if (!list.length) throw new Error('フォルダが選ばれていません');
+  const shouldCancel = options.shouldCancel || (() => false);
+  const onProgress = options.onProgress || null;
 
   scanning = true;
   const db = getDb();
@@ -277,8 +279,30 @@ export async function runExactRootScan(roots, options = {}) {
 
   try {
     for (const root of list) {
+      if (shouldCancel()) {
+        const err = new Error('キャンセルしました');
+        err.code = 'CANCELLED';
+        throw err;
+      }
       const classified = classifyScanRoot(root);
       const provider = new LocalFolderProvider(classified.abs);
+      let buffer = [];
+      const flush = () => {
+        if (!buffer.length) return;
+        db.exec('BEGIN');
+        try {
+          for (const e of buffer) insertFile.run(e);
+          db.exec('COMMIT');
+        } catch (err) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            /* ignore */
+          }
+          throw err;
+        }
+        buffer = [];
+      };
       const summary = await provider.enumerateMetadata(
         {
           root: classified.abs,
@@ -286,8 +310,13 @@ export async function runExactRootScan(roots, options = {}) {
           maxDepth: options.maxDepth ?? config.maxDepth,
         },
         (entry) => {
+          if (shouldCancel()) {
+            const err = new Error('キャンセルしました');
+            err.code = 'CANCELLED';
+            throw err;
+          }
           const norm = entry.isDir ? null : normalizeFilename(entry.name);
-          insertFile.run({
+          buffer.push({
             scan_run_id: scanRunId,
             provider: provider.id,
             path: entry.path,
@@ -305,8 +334,13 @@ export async function runExactRootScan(roots, options = {}) {
             copy_suspect: norm?.copy_suspect ? 1 : 0,
             error: entry.error,
           });
+          if (buffer.length >= 200) flush();
+        },
+        (p) => {
+          if (onProgress) onProgress(p);
         },
       );
+      flush();
       totals.total += summary.total;
       totals.fileCount += summary.fileCount;
       totals.dirCount += summary.dirCount;
@@ -343,15 +377,15 @@ export async function runExactRootScan(roots, options = {}) {
     updateRun.run({
       id: scanRunId,
       finished_at: new Date().toISOString(),
-      status: 'failed',
-      total_entries: 0,
-      file_count: 0,
-      dir_count: 0,
-      local_count: 0,
-      online_only_count: 0,
-      unknown_count: 0,
-      skipped_content_count: 0,
-      error_count: 1,
+      status: err?.code === 'CANCELLED' ? 'cancelled' : 'failed',
+      total_entries: totals.total,
+      file_count: totals.fileCount,
+      dir_count: totals.dirCount,
+      local_count: totals.localCount,
+      online_only_count: totals.onlineOnlyCount,
+      unknown_count: totals.unknownCount,
+      skipped_content_count: totals.skippedContentCount,
+      error_count: err?.code === 'CANCELLED' ? 0 : 1,
       message: String(err.message || err),
     });
     audit('scan_failed', { scanRunId, error: String(err.message || err) });

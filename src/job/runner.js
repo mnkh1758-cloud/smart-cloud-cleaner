@@ -1,7 +1,9 @@
 /**
- * Auto pipeline after confirm (GOAL 03).
- * Exact selection only; server-side consent; no whole-testdata expansion.
+ * Auto pipeline after confirm (GOAL 04).
+ * Exact selection; verify saved consent (do not mint from start flags);
+ * cancel inside long loops; JP progress; recommendations without execute.
  */
+import path from 'node:path';
 import {
   isScanning,
   runExactRootScan,
@@ -11,22 +13,25 @@ import { buildL1Groups, listL1Groups } from '../duplicates/l1.js';
 import { buildExactHashGroups, listExactGroups } from '../duplicates/exact.js';
 import {
   buildImageSimilarGroups,
-  listImageSimilarGroups,
+  listImageSimilarGroupsFiltered,
 } from '../duplicates/imageSimilar.js';
+import { buildRecommendations } from '../duplicates/recommend.js';
 import { applyMockWebProtection } from '../protect/webRefs.js';
 import { buildCapacityReport } from '../report/capacity.js';
-import { audit, getDb } from '../db.js';
+import { audit, getDb, setScanCheckpoint } from '../db.js';
 import { config } from '../config.js';
 import { classifyScanRoot } from '../safety/pathPolicy.js';
 import {
   gateContentAnalysis,
   criticalSafetyAllowsAnalysis,
 } from '../safety/analysisGate.js';
-import { getConsent } from '../safety/sessionConsent.js';
+import {
+  getConsent,
+  verifyConsentForSelection,
+} from '../safety/sessionConsent.js';
 import { runWithAnalysisContext } from '../safety/analysisContext.js';
 import { saveLastTargets, pushJobRecord } from '../selection/history.js';
 import { rebuildConfirmFromClient, resolveScanPlan } from '../selection/scope.js';
-import path from 'node:path';
 
 let job = null;
 
@@ -82,7 +87,7 @@ export function requestCancel() {
 
 /**
  * Start confirmed pipeline. Rebuilds confirm server-side (distrust client).
- * Accepts a confirm object, { confirm }, or raw selection fields.
+ * Does NOT mint consent from client start flags — verifies saved consentId.
  */
 export async function startConfirmedJob(clientBody) {
   if (job?.running || isScanning()) {
@@ -97,22 +102,24 @@ export async function startConfirmedJob(clientBody) {
           folders: clientBody.selection.folders,
           files: clientBody.selection.files,
           reference: clientBody.selection.reference,
-          allowContentAnalysis:
-            clientBody.allowContentAnalysis === true ||
-            // Testdata confirms from buildScopeConfirm set analysisWillRun;
-            // only honor that when selection is testdata-only (no real unlock).
-            (clientBody.analysisWillRun === true && !clientBody.hasRealData),
+          consentId: clientBody.consentId || null,
+          // Never treat analysisWillRun alone as authority for real data
+          allowContentAnalysis: false,
         }
       : clientBody;
 
-  const confirm = rebuildConfirmFromClient({
-    modeId: raw?.modeId || raw?.confirm?.mode?.id,
-    folders: raw?.folders || raw?.confirm?.selection?.folders || [],
-    files: raw?.files || raw?.confirm?.selection?.files || [],
-    reference: raw?.reference ?? raw?.confirm?.selection?.reference ?? null,
-    allowContentAnalysis: raw?.allowContentAnalysis === true,
-    confirm: raw?.confirm,
-  });
+  // Rebuild without minting consent from start flags
+  const confirm = rebuildConfirmFromClient(
+    {
+      modeId: raw?.modeId || raw?.confirm?.mode?.id,
+      folders: raw?.folders || raw?.confirm?.selection?.folders || [],
+      files: raw?.files || raw?.confirm?.selection?.files || [],
+      reference: raw?.reference ?? raw?.confirm?.selection?.reference ?? null,
+      consentId: raw?.consentId || raw?.confirm?.consentId || null,
+      allowContentAnalysis: false,
+    },
+    { mintConsent: false },
+  );
 
   if (!confirm?.ok) {
     return {
@@ -120,6 +127,51 @@ export async function startConfirmedJob(clientBody) {
       status: 400,
       error: (confirm?.errors || []).join(' / ') || '範囲の確認が必要です',
     };
+  }
+
+  const clientConsentId =
+    raw?.consentId ||
+    raw?.confirm?.consentId ||
+    confirm.requestedConsentId ||
+    null;
+  const clientWantedContent =
+    raw?.allowContentAnalysis === true ||
+    confirm.clientWantedContent === true;
+
+  // Testdata: content allowed without consent id
+  // Real data: require verified saved consent (path recheck on verify)
+  if (confirm.hasRealData) {
+    if (clientWantedContent || clientConsentId) {
+      if (!clientConsentId) {
+        return {
+          ok: false,
+          status: 403,
+          error:
+            '実データの内容解析には、先に発行した同意IDが必要です（開始フラグだけでは不可）',
+          code: 'CONSENT_ID_REQUIRED',
+        };
+      }
+      const verified = verifyConsentForSelection(clientConsentId, {
+        folders: confirm.selection.folders,
+        files: confirm.selection.files,
+        reference: confirm.selection.reference,
+      });
+      if (!verified.ok) {
+        return verified;
+      }
+      confirm.consentId = clientConsentId;
+      confirm.analysisWillRun = true;
+      confirm.allowContentAnalysis = true;
+    } else {
+      confirm.consentId = null;
+      confirm.analysisWillRun = false;
+      confirm.allowContentAnalysis = false;
+    }
+  } else {
+    // Testdata — content runs without minting
+    confirm.analysisWillRun = true;
+    confirm.allowContentAnalysis = true;
+    confirm.consentId = null;
   }
 
   if (!criticalSafetyAllowsAnalysis() && confirm.analysisWillRun) {
@@ -130,7 +182,6 @@ export async function startConfirmedJob(clientBody) {
     };
   }
 
-  // Real content requires a live server consent id
   if (confirm.hasRealData && confirm.analysisWillRun) {
     const consent = getConsent(confirm.consentId);
     if (!consent?.allowContentAnalysis) {
@@ -177,7 +228,8 @@ async function runJob(plan, confirmPayload) {
   const consent = plan.consentId ? getConsent(plan.consentId) : null;
   const ctx = {
     allowRealContent: Boolean(
-      consent?.allowContentAnalysis || (!confirmPayload.hasRealData && plan.contentAllowed),
+      consent?.allowContentAnalysis ||
+        (!confirmPayload.hasRealData && plan.contentAllowed),
     ),
     roots: plan.roots || [],
     files: plan.files || [],
@@ -193,6 +245,17 @@ async function runJob(plan, confirmPayload) {
       let scanRunId = null;
       let contentRan = false;
       const rootResults = [];
+      const cancelFn = () => Boolean(job?.cancelRequested);
+      const progressFn = (p) => {
+        if (!job?.running) return;
+        if (p?.message) job.message = p.message;
+        if (p?.phase === 'sha256' && p.total) {
+          job.progress = 55 + Math.floor((20 * p.done) / p.total);
+        }
+        if (p?.phase === 'image' && p.total) {
+          job.progress = 75 + Math.floor((12 * p.done) / p.total);
+        }
+      };
 
       if (plan.fileOnly) {
         const scan = await runFileListScan(plan.files, {
@@ -206,30 +269,21 @@ async function runJob(plan, confirmPayload) {
         });
       } else {
         const roots = [...(plan.roots || [])];
-        // Mode D: ensure reference parent is covered if reference outside roots
-        if (plan.reference) {
-          const refAbs = path.resolve(plan.reference);
-          const covered = roots.some((r) => {
-            const rr = path.resolve(r);
-            return (
-              refAbs.toLowerCase().startsWith(
-                (rr.endsWith(path.sep) ? rr : rr + path.sep).toLowerCase(),
-              ) || refAbs.toLowerCase() === rr.toLowerCase()
-            );
-          });
-          if (!covered) {
-            // Include reference as a file addition after folder scan
-          }
-        }
-
         if (!roots.length) {
           throw new Error('調べるフォルダがありません');
         }
 
-        // Exact roots only — never expand to whole testdata/
         const scan = await runExactRootScan(roots, {
           maxEntries: config.maxEntries,
           maxDepth: config.maxDepth,
+          shouldCancel: cancelFn,
+          onProgress: (p) => {
+            setPhase(
+              'scan',
+              Math.min(30, 10 + Math.floor((p.total || 0) / 500)),
+              `選んだ場所を調べています…（${p.total || 0} 件）`,
+            );
+          },
         });
         scanRunId = scan.scanRunId;
         rootResults.push({
@@ -239,22 +293,25 @@ async function runJob(plan, confirmPayload) {
           summary: scan.summary,
         });
 
-        // Mode D: inject reference file if missing from DB
         if (plan.reference && scanRunId) {
           ensureFileInScan(scanRunId, plan.reference);
         }
       }
 
+      setScanCheckpoint(scanRunId, {
+        phase: 'enumerated',
+        at: new Date().toISOString(),
+      });
       throwIfCancelled();
       let l1 = null;
       let l3 = null;
       let l4 = null;
       let web = null;
       let capacity = null;
+      let recommendations = null;
 
       const contentOk = plan.contentAllowed === true;
       if (scanRunId && contentOk) {
-        // Re-check gates on each root
         for (const root of plan.roots || []) {
           const gate = gateContentAnalysis(root, '内容解析', {
             consentId: plan.consentId,
@@ -268,23 +325,26 @@ async function runJob(plan, confirmPayload) {
         setPhase('l1', 35, '名前と大きさで候補を探しています…');
         throwIfCancelled();
         l1 = buildL1Groups(scanRunId);
+        setScanCheckpoint(scanRunId, { phase: 'l1', at: new Date().toISOString() });
 
         setPhase('sha256', 55, '同じ内容のファイルを確かめています…');
         throwIfCancelled();
-        l3 = await buildExactHashGroups(scanRunId);
+        l3 = await buildExactHashGroups(scanRunId, {
+          shouldCancel: cancelFn,
+          onProgress: progressFn,
+        });
+        setScanCheckpoint(scanRunId, { phase: 'l3', at: new Date().toISOString() });
 
         setPhase('image', 75, '似た写真を比べています…');
         throwIfCancelled();
-        l4 = await buildImageSimilarGroups(scanRunId);
-
-        // Mode D: keep pairs involving the reference when possible
-        if (plan.modeId === 'D' && plan.reference && l4) {
-          /* listing filtered in result assembly */
-        }
+        l4 = await buildImageSimilarGroups(scanRunId, {
+          shouldCancel: cancelFn,
+          onProgress: progressFn,
+        });
+        setScanCheckpoint(scanRunId, { phase: 'l4', at: new Date().toISOString() });
 
         setPhase('protect', 88, '守るファイルを記録しています…');
         throwIfCancelled();
-        // Mock-web protect only when selection intersects testdata mock-web
         const touchesTestdata = (plan.roots || []).some((r) => {
           try {
             return classifyScanRoot(r).kind === 'testdata';
@@ -302,6 +362,7 @@ async function runJob(plan, confirmPayload) {
 
         setPhase('report', 95, '結果をまとめています…');
         capacity = buildCapacityReport(scanRunId);
+        recommendations = buildRecommendations(scanRunId);
       } else if (scanRunId) {
         setPhase('l1', 50, '名前と大きさの候補だけ作ります…');
         throwIfCancelled();
@@ -316,12 +377,14 @@ async function runJob(plan, confirmPayload) {
 
       throwIfCancelled();
 
-      let l4Groups = l4 ? listImageSimilarGroups(scanRunId, 30) : null;
-      if (plan.modeId === 'D' && plan.reference && l4Groups) {
-        const ref = path.resolve(plan.reference).toLowerCase();
-        l4Groups = l4Groups.filter((g) =>
-          (g.members || []).some((m) => String(m.path).toLowerCase() === ref),
-        );
+      // Page AFTER Mode-D filter (GOAL 04-C)
+      let l4Page = null;
+      if (l4) {
+        l4Page = listImageSimilarGroupsFiltered(scanRunId, {
+          limit: 30,
+          offset: 0,
+          referencePath: plan.modeId === 'D' ? plan.reference : null,
+        });
       }
 
       const result = {
@@ -337,8 +400,13 @@ async function runJob(plan, confirmPayload) {
           ? { built: l3, groups: listExactGroups(scanRunId, 30) }
           : null,
         l4: l4
-          ? { built: l4, groups: l4Groups }
+          ? {
+              built: l4,
+              groups: l4Page?.groups || [],
+              total: l4Page?.total ?? 0,
+            }
           : null,
+        recommendations,
         webProtect: web
           ? {
               added: web.added.length,
@@ -347,6 +415,7 @@ async function runJob(plan, confirmPayload) {
           : null,
         capacitySeparated: capacity?.capacitySeparated || null,
         modeId: plan.modeId,
+        executeEnabled: false,
       };
 
       setPhase(
@@ -356,6 +425,10 @@ async function runJob(plan, confirmPayload) {
           ? '調べ終わりました'
           : '一覧が終わりました（中身のくわしい調べはしていません）',
       );
+      setScanCheckpoint(scanRunId, {
+        phase: 'done',
+        at: new Date().toISOString(),
+      });
       job.result = result;
       job.running = false;
       job.error = null;
@@ -364,6 +437,7 @@ async function runJob(plan, confirmPayload) {
         scanRunId,
         contentRan,
         message: job.message,
+        phase: 'done',
       });
       audit('job_done', { scanRunId, contentRan, modeId: plan.modeId });
     });
@@ -378,6 +452,7 @@ async function runJob(plan, confirmPayload) {
       modeId: plan.modeId,
       error: job.error,
       cancelled,
+      phase: job.phase,
     });
     audit(cancelled ? 'job_cancelled' : 'job_error', { error: job.error });
   }
@@ -390,8 +465,5 @@ function ensureFileInScan(scanRunId, filePath) {
     .prepare(`SELECT id FROM files WHERE scan_run_id = ? AND path = ?`)
     .get(scanRunId, abs);
   if (existing) return;
-  // Leave injection to file-list path; for Mode D reference outside roots,
-  // run a tiny supplemental insert via runFileListScan is heavy — skip if missing.
-  // Prefer user selecting reference inside search folders.
   audit('reference_missing_from_scan', { scanRunId, path: abs });
 }

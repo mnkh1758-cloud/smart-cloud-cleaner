@@ -25,11 +25,18 @@ import {
 } from './safety/httpGuard.js';
 import { gateContentAnalysis, criticalSafetyAllowsAnalysis } from './safety/analysisGate.js';
 import { buildL1Groups, listL1Groups } from './duplicates/l1.js';
-import { buildExactHashGroups, listExactGroups } from './duplicates/exact.js';
+import {
+  buildExactHashGroups,
+  listExactGroups,
+  countExactGroups,
+} from './duplicates/exact.js';
 import {
   buildImageSimilarGroups,
   listImageSimilarGroups,
+  listImageSimilarGroupsFiltered,
+  countImageSimilarGroups,
 } from './duplicates/imageSimilar.js';
+import { buildRecommendations } from './duplicates/recommend.js';
 import {
   addProtectRule,
   listProtectRules,
@@ -60,6 +67,13 @@ import {
   buildThumbBufferByIds,
 } from './thumbs/serve.js';
 import { issueConsent } from './safety/sessionConsent.js';
+import {
+  createQuarantinePlan,
+  executeQuarantine,
+  restoreQuarantine,
+  getOrganizeHistory,
+  refuseNonTestdataOrganize,
+} from './organize/quarantine.js';
 
 ensureAppDirs();
 getDb();
@@ -197,23 +211,107 @@ app.get('/api/results', (req, res) => {
   try {
     const scanRunId = Number(req.query.scanRunId) || getLatestScanSummary()?.id;
     if (!scanRunId) return res.json({ ok: true, empty: true });
-    const l1 = listL1Groups(scanRunId, 50);
-    const l3 = listExactGroups(scanRunId, 50);
-    const l4 = listImageSimilarGroups(scanRunId, 50);
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const referencePath = req.query.reference || null;
+    const l1 = listL1Groups(scanRunId, limit);
+    const l3 = listExactGroups(scanRunId, limit, offset);
+    const l4Page = listImageSimilarGroupsFiltered(scanRunId, {
+      limit,
+      offset,
+      referencePath,
+    });
     let capacity = null;
     try {
       capacity = buildCapacityReport(scanRunId);
     } catch {
       capacity = null;
     }
+    const recommendations = buildRecommendations(scanRunId, {
+      shaLimit: limit,
+      reviewLimit: limit,
+    });
     res.json({
       ok: true,
       scanRunId,
-      duplicates: { l1, l3, l4 },
+      page: { limit, offset },
+      totals: {
+        l3: countExactGroups(scanRunId),
+        l4: countImageSimilarGroups(scanRunId),
+        l4Filtered: l4Page.total,
+      },
+      duplicates: { l1, l3, l4: l4Page.groups },
+      recommendations,
       capacity,
       protectRules: listProtectRules(),
       deleteEnabled: false,
+      executeEnabled: false,
+      organizeTestdataOnly: true,
     });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.get('/api/recommendations', (req, res) => {
+  try {
+    const scanRunId = Number(req.query.scanRunId) || getLatestScanSummary()?.id;
+    if (!scanRunId) return res.status(400).json({ error: 'scanRunId がありません' });
+    res.json({ ok: true, ...buildRecommendations(scanRunId) });
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+/** Testdata-only organize APIs — real paths refused (GOAL 04-E). */
+app.get('/api/organize/history', (_req, res) => {
+  res.json({ ok: true, ...getOrganizeHistory() });
+});
+
+app.post('/api/organize/plan', requireCsrf, async (req, res) => {
+  try {
+    const keepPath = req.body?.keepPath;
+    const remove = req.body?.remove || [];
+    const check = refuseNonTestdataOrganize([
+      keepPath,
+      ...remove.map((r) => r.path || r),
+    ]);
+    if (!check.ok) return res.status(check.status).json(check);
+    const result = await createQuarantinePlan({
+      keepPath,
+      remove,
+      scanRunId: req.body?.scanRunId,
+      note: req.body?.note,
+    });
+    if (!result.ok) return res.status(result.status || 400).json(result);
+    res.json(result);
+  } catch (err) {
+    res.status(403).json({
+      error: String(err.message || err),
+      code: err.code || 'ORGANIZE_REFUSE',
+    });
+  }
+});
+
+app.post('/api/organize/quarantine', requireCsrf, (req, res) => {
+  try {
+    const planId = req.body?.planId;
+    if (!planId) return res.status(400).json({ error: 'planId が必要です' });
+    const result = executeQuarantine(planId);
+    if (!result.ok) return res.status(result.status || 400).json(result);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/organize/restore', requireCsrf, (req, res) => {
+  try {
+    const planId = req.body?.planId;
+    if (!planId) return res.status(400).json({ error: 'planId が必要です' });
+    const result = restoreQuarantine(planId);
+    if (!result.ok) return res.status(result.status || 400).json(result);
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: String(err.message || err) });
   }
@@ -259,8 +357,10 @@ app.get('/api/dashboard', (_req, res) => {
       writeRoots: ['data', 'logs', 'reports', 'testdata'],
       critical: crit,
       analysisGateOpen: criticalSafetyAllowsAnalysis(),
-      realDataAnalysis: 'consent-gated',
+      realDataAnalysis: 'consent-gated-verify-on-start',
       onlineOnly: 'held-no-content-read',
+      organize: 'testdata-quarantine-only',
+      executeInEasyUi: false,
     },
     provider: {
       id: provider.id,

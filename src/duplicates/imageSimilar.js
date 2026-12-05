@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { getDb, audit } from '../db.js';
 import { analyzeImageFile, imageAnalysisAllowedForPath } from '../image/analyze.js';
 import { hammingHex64 } from '../image/ahash.js';
@@ -10,6 +11,12 @@ export const DEFAULT_AHASH_THRESHOLD = 5;
 /** Max relative dimension difference for similar (not exact) matches. */
 export const DEFAULT_DIM_TOLERANCE = 0.1;
 
+/** Max neighbors compared per image after coarse index (GOAL 04-B). */
+export const DEFAULT_NEIGHBOR_LIMIT = 32;
+
+/** Coarse aHash prefix bits for indexing (hex chars). */
+const AHASH_PREFIX_CHARS = 4;
+
 function dimsCompatible(a, b, tolerance) {
   if (!a.width || !a.height || !b.width || !b.height) return false;
   const wr = Math.abs(a.width - b.width) / Math.max(a.width, b.width);
@@ -17,19 +24,31 @@ function dimsCompatible(a, b, tolerance) {
   return wr <= tolerance && hr <= tolerance;
 }
 
+function indexKey(f) {
+  const prefix = String(f.ahash || '').slice(0, AHASH_PREFIX_CHARS);
+  return `${f.colorBucket || '000'}|${prefix}`;
+}
+
 /**
- * Analyze images under testdata for a scan, store fingerprints, build L4 groups.
- * - Exact pixel SHA match → confidence "image_exact" (union-find OK)
- * - aHash similar → "image_similar" as **pairwise only** (no similar chaining)
- * - Alpha / EXIF-limited images skipped for similar (exact still allowed if pixels match)
+ * Analyze images, store fingerprints, build L4 groups (GOAL 04-B/C).
+ * - Exact pixel SHA: Map bucket (no O(n²) pair decode)
+ * - Similar: aHash + color bucket index with neighbor limit (no full O(n²))
+ * - Similar pairs only (no chaining)
  */
 export async function buildImageSimilarGroups(scanRunId, options = {}) {
   const threshold = Number(options.threshold ?? DEFAULT_AHASH_THRESHOLD);
   const dimTol = Number(options.dimTolerance ?? DEFAULT_DIM_TOLERANCE);
+  const neighborLimit = Number(
+    options.neighborLimit ?? DEFAULT_NEIGHBOR_LIMIT,
+  );
+  const shouldCancel = options.shouldCancel || (() => false);
+  const onProgress = options.onProgress || null;
+  const useCache = options.useCache !== false;
   const db = getDb();
   const files = db
     .prepare(
-      `SELECT id, path, name, logical_size, locality, is_dir
+      `SELECT id, path, name, logical_size, locality, is_dir, mtime_ms,
+              image_width, image_height, image_ahash, image_pixel_sha256, image_color_bucket
        FROM files
        WHERE scan_run_id = ? AND is_dir = 0 AND locality = 'local'`,
     )
@@ -39,80 +58,186 @@ export async function buildImageSimilarGroups(scanRunId, options = {}) {
   const analyzed = [];
   let decodeFailed = 0;
   let alphaSkippedSimilar = 0;
-  for (const f of eligible) {
-    let info;
-    try {
-      info = await analyzeImageFile(f.path);
-    } catch {
-      decodeFailed += 1;
-      continue;
-    }
-    analyzed.push({ ...f, ...info });
-    db.prepare(
+  let cacheHits = 0;
+  let decoded = 0;
+  let cancelled = false;
+  let uncomparedPairs = 0;
+
+  const cacheStmt = useCache
+    ? db.prepare(
+        `SELECT image_width, image_height, image_ahash, image_pixel_sha256, image_color_bucket
+         FROM files
+         WHERE path = ? AND logical_size = ? AND mtime_ms = ?
+           AND image_pixel_sha256 IS NOT NULL AND scan_run_id != ?
+         ORDER BY id DESC LIMIT 1`,
+      )
+    : null;
+
+  const pendingUpdates = [];
+  const flushUpdates = () => {
+    if (!pendingUpdates.length) return;
+    const upd = db.prepare(
       `UPDATE files SET
          image_width = ?, image_height = ?, image_ahash = ?,
          image_pixel_sha256 = ?, image_color_bucket = ?
        WHERE id = ?`,
-    ).run(
-      info.width,
-      info.height,
-      info.ahash,
-      info.pixelSha256,
-      info.colorBucket,
-      f.id,
     );
+    db.exec('BEGIN');
+    try {
+      for (const u of pendingUpdates) {
+        upd.run(
+          u.width,
+          u.height,
+          u.ahash,
+          u.pixelSha256,
+          u.colorBucket,
+          u.id,
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+    pendingUpdates.length = 0;
+  };
+
+  for (let i = 0; i < eligible.length; i++) {
+    if (shouldCancel()) {
+      cancelled = true;
+      break;
+    }
+    const f = eligible[i];
+    let info = null;
+
+    if (
+      f.image_pixel_sha256 &&
+      f.image_ahash &&
+      f.image_width != null &&
+      f.image_height != null
+    ) {
+      info = {
+        width: f.image_width,
+        height: f.image_height,
+        ahash: f.image_ahash,
+        pixelSha256: f.image_pixel_sha256,
+        colorBucket: f.image_color_bucket,
+        skipSimilar: false,
+      };
+      cacheHits += 1;
+    } else if (cacheStmt) {
+      const hit = cacheStmt.get(
+        f.path,
+        f.logical_size,
+        f.mtime_ms,
+        scanRunId,
+      );
+      if (hit?.image_pixel_sha256) {
+        info = {
+          width: hit.image_width,
+          height: hit.image_height,
+          ahash: hit.image_ahash,
+          pixelSha256: hit.image_pixel_sha256,
+          colorBucket: hit.image_color_bucket,
+          skipSimilar: false,
+        };
+        cacheHits += 1;
+      }
+    }
+
+    if (!info) {
+      try {
+        if (fs.existsSync(f.path)) {
+          info = await analyzeImageFile(f.path);
+          decoded += 1;
+        } else {
+          decodeFailed += 1;
+          continue;
+        }
+      } catch {
+        decodeFailed += 1;
+        continue;
+      }
+    }
+
+    analyzed.push({ ...f, ...info });
+    pendingUpdates.push({ id: f.id, ...info });
     if (info.skipSimilar) alphaSkippedSimilar += 1;
-  }
-
-  // Exact pixel matches: union-find
-  const parent = new Map();
-  const find = (id) => {
-    let p = parent.get(id) ?? id;
-    while (p !== (parent.get(p) ?? p)) p = parent.get(p) ?? p;
-    parent.set(id, p);
-    return p;
-  };
-  const union = (a, b) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent.set(ra, rb);
-  };
-  for (const f of analyzed) parent.set(f.id, f.id);
-
-  for (let i = 0; i < analyzed.length; i++) {
-    for (let j = i + 1; j < analyzed.length; j++) {
-      const a = analyzed[i];
-      const b = analyzed[j];
-      if (a.pixelSha256 === b.pixelSha256) {
-        union(a.id, b.id);
-      }
+    if (pendingUpdates.length >= 32) flushUpdates();
+    if (onProgress && (i + 1) % 10 === 0) {
+      onProgress({
+        phase: 'image',
+        done: i + 1,
+        total: eligible.length,
+        message: `写真の特徴を調べています… (${i + 1}/${eligible.length})`,
+      });
     }
   }
+  flushUpdates();
 
-  const exactClusters = new Map();
+  if (cancelled) {
+    audit('l4_cancelled', { scanRunId, analyzed: analyzed.length, decoded });
+    const err = new Error('キャンセルしました');
+    err.code = 'CANCELLED';
+    throw err;
+  }
+
+  // Exact pixel matches via Map (not O(n²) pairs)
+  const exactByPixel = new Map();
   for (const f of analyzed) {
-    const root = find(f.id);
-    if (!exactClusters.has(root)) exactClusters.set(root, []);
-    exactClusters.get(root).push(f);
+    const key = f.pixelSha256;
+    if (!key) continue;
+    if (!exactByPixel.has(key)) exactByPixel.set(key, []);
+    exactByPixel.get(key).push(f);
   }
 
-  // Similar: pairwise only — never transitively chain A~B~C
-  const similarPairs = [];
+  // Similar: indexed by colorBucket + aHash prefix, neighbor-limited
+  const index = new Map();
+  for (const f of analyzed) {
+    if (f.skipSimilar || !f.ahash) continue;
+    const key = indexKey(f);
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(f);
+  }
 
-  for (let i = 0; i < analyzed.length; i++) {
-    for (let j = i + 1; j < analyzed.length; j++) {
-      const a = analyzed[i];
-      const b = analyzed[j];
-      if (a.pixelSha256 === b.pixelSha256) continue;
-      if (a.skipSimilar || b.skipSimilar) continue;
-      if (
-        a.colorBucket === b.colorBucket &&
-        dimsCompatible(a, b, dimTol) &&
-        hammingHex64(a.ahash, b.ahash) <= threshold
-      ) {
-        similarPairs.push([a, b]);
+  const similarPairs = [];
+  const seenPair = new Set();
+
+  for (const f of analyzed) {
+    if (shouldCancel()) {
+      cancelled = true;
+      break;
+    }
+    if (f.skipSimilar || !f.ahash) continue;
+    const bucket = index.get(indexKey(f)) || [];
+    let compared = 0;
+    for (const other of bucket) {
+      if (other.id <= f.id) continue;
+      if (other.pixelSha256 === f.pixelSha256) continue;
+      if (other.skipSimilar) continue;
+      if (compared >= neighborLimit) {
+        uncomparedPairs += 1;
+        continue;
+      }
+      compared += 1;
+      if (!dimsCompatible(f, other, dimTol)) continue;
+      if (hammingHex64(f.ahash, other.ahash) <= threshold) {
+        const pairKey = `${f.id}:${other.id}`;
+        if (seenPair.has(pairKey)) continue;
+        seenPair.add(pairKey);
+        similarPairs.push([f, other]);
       }
     }
+  }
+
+  if (cancelled) {
+    const err = new Error('キャンセルしました');
+    err.code = 'CANCELLED';
+    throw err;
   }
 
   db.exec('BEGIN');
@@ -175,13 +300,9 @@ export async function buildImageSimilarGroups(scanRunId, options = {}) {
       groupCount += 1;
     };
 
-    for (const members of exactClusters.values()) {
+    for (const [pix, members] of exactByPixel) {
       if (members.length < 2) continue;
-      writeGroup(
-        members,
-        'image_exact',
-        `pix:${members[0].pixelSha256}`,
-      );
+      writeGroup(members, 'image_exact', `pix:${pix}`);
     }
 
     for (const [a, b] of similarPairs) {
@@ -194,27 +315,24 @@ export async function buildImageSimilarGroups(scanRunId, options = {}) {
 
     db.exec('COMMIT');
     const skipped = files.length - analyzed.length;
-    audit('l4_image_build', {
+    const stats = {
       scanRunId,
       groupCount,
       analyzed: analyzed.length,
+      decoded,
+      cacheHits,
       skipped,
       decodeFailed,
       alphaSkippedSimilar,
       threshold,
       dimTol,
+      neighborLimit,
+      uncomparedPairs,
       noSimilarChaining: true,
-    });
-    return {
-      groupCount,
-      analyzed: analyzed.length,
-      skipped,
-      decodeFailed,
-      alphaSkippedSimilar,
-      threshold,
-      dimTol,
-      noSimilarChaining: true,
+      indexedSimilar: true,
     };
+    audit('l4_image_build', stats);
+    return stats;
   } catch (err) {
     try {
       db.exec('ROLLBACK');
@@ -225,16 +343,16 @@ export async function buildImageSimilarGroups(scanRunId, options = {}) {
   }
 }
 
-export function listImageSimilarGroups(scanRunId, limit = 100) {
+export function listImageSimilarGroups(scanRunId, limit = 100, offset = 0) {
   const db = getDb();
   const groups = db
     .prepare(
       `SELECT * FROM duplicate_groups
        WHERE scan_run_id = ? AND level = 'L4'
        ORDER BY potential_bytes DESC, member_count DESC
-       LIMIT ?`,
+       LIMIT ? OFFSET ?`,
     )
-    .all(scanRunId, limit);
+    .all(scanRunId, limit, offset);
   const membersStmt = db.prepare(
     `SELECT * FROM duplicate_members WHERE group_id = ? ORDER BY id`,
   );
@@ -242,4 +360,53 @@ export function listImageSimilarGroups(scanRunId, limit = 100) {
     ...g,
     members: membersStmt.all(g.id),
   }));
+}
+
+/**
+ * List L4 groups with optional Mode-D reference filter BEFORE paging
+ * (fixes "filter after first 30" bug).
+ */
+export function listImageSimilarGroupsFiltered(
+  scanRunId,
+  { limit = 100, offset = 0, referencePath = null, confidence = null } = {},
+) {
+  const db = getDb();
+  let groups = db
+    .prepare(
+      `SELECT * FROM duplicate_groups
+       WHERE scan_run_id = ? AND level = 'L4'
+       ORDER BY potential_bytes DESC, member_count DESC`,
+    )
+    .all(scanRunId);
+  const membersStmt = db.prepare(
+    `SELECT * FROM duplicate_members WHERE group_id = ? ORDER BY id`,
+  );
+  let mapped = groups.map((g) => ({
+    ...g,
+    members: membersStmt.all(g.id),
+  }));
+  if (confidence) {
+    mapped = mapped.filter((g) => g.confidence === confidence);
+  }
+  if (referencePath) {
+    const ref = String(referencePath).toLowerCase();
+    mapped = mapped.filter((g) =>
+      (g.members || []).some((m) => String(m.path).toLowerCase() === ref),
+    );
+  }
+  const total = mapped.length;
+  return {
+    total,
+    groups: mapped.slice(offset, offset + limit),
+  };
+}
+
+export function countImageSimilarGroups(scanRunId) {
+  const row = getDb()
+    .prepare(
+      `SELECT COUNT(*) AS n FROM duplicate_groups
+       WHERE scan_run_id = ? AND level = 'L4'`,
+    )
+    .get(scanRunId);
+  return Number(row?.n) || 0;
 }

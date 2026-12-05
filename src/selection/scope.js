@@ -152,18 +152,46 @@ export function buildScopeConfirm(modeId, selection, opts = {}) {
 
 /**
  * Rebuild confirm on the server from raw selection (distrust client payload).
+ * @param {object} body
+ * @param {{ mintConsent?: boolean }} [opts]
+ *   mintConsent=false (job start): never mint from client flags; attach verified consentId only.
  */
-export function rebuildConfirmFromClient(body) {
-  return buildScopeConfirm(body?.modeId, {
-    folders: body?.folders || body?.confirm?.selection?.folders || [],
-    files: body?.files || body?.confirm?.selection?.files || [],
-    reference:
-      body?.reference || body?.confirm?.selection?.reference || null,
-  }, {
-    allowContentAnalysis:
-      body?.allowContentAnalysis === true ||
-      body?.confirm?.allowContentAnalysis === true,
-  });
+export function rebuildConfirmFromClient(body, opts = {}) {
+  const mintConsent = opts.mintConsent !== false;
+  const wantContent =
+    body?.allowContentAnalysis === true ||
+    body?.confirm?.allowContentAnalysis === true;
+  const consentId =
+    body?.consentId || body?.confirm?.consentId || null;
+
+  if (!mintConsent) {
+    // Job-start path: rebuild scope without minting; content only if verified consent attached later
+    const confirm = buildScopeConfirm(
+      body?.modeId || body?.confirm?.mode?.id,
+      {
+        folders: body?.folders || body?.confirm?.selection?.folders || [],
+        files: body?.files || body?.confirm?.selection?.files || [],
+        reference:
+          body?.reference || body?.confirm?.selection?.reference || null,
+      },
+      { allowContentAnalysis: false },
+    );
+    if (!confirm.ok) return confirm;
+    confirm.requestedConsentId = consentId || null;
+    confirm.clientWantedContent = wantContent === true;
+    return confirm;
+  }
+
+  return buildScopeConfirm(
+    body?.modeId || body?.confirm?.mode?.id,
+    {
+      folders: body?.folders || body?.confirm?.selection?.folders || [],
+      files: body?.files || body?.confirm?.selection?.files || [],
+      reference:
+        body?.reference || body?.confirm?.selection?.reference || null,
+    },
+    { allowContentAnalysis: wantContent },
+  );
 }
 
 /**

@@ -383,6 +383,25 @@ $('btn-run').addEventListener('click', async () => {
   try {
     const wantContent = $('chk-content-consent')?.checked === true;
     state.allowContentAnalysis = wantContent;
+    let consentId = null;
+    // Real data: mint consent via /api/consent first, then start verifies it
+    // (job/start must not mint from client flags alone)
+    if (state.confirm?.needsContentConsent && wantContent) {
+      const issued = await api('/api/consent', {
+        method: 'POST',
+        body: JSON.stringify({
+          modeId: state.modeId,
+          folders: state.folders,
+          files: state.files,
+          reference: state.reference,
+          allowContentAnalysis: true,
+        }),
+      });
+      if (!issued.ok || !issued.consentId) {
+        throw new Error(issued.error || '同意を取得できませんでした');
+      }
+      consentId = issued.consentId;
+    }
     await api('/api/job/start', {
       method: 'POST',
       body: JSON.stringify({
@@ -390,7 +409,9 @@ $('btn-run').addEventListener('click', async () => {
         folders: state.folders,
         files: state.files,
         reference: state.reference,
-        allowContentAnalysis: wantContent || !state.confirm?.needsContentConsent,
+        consentId,
+        // Testdata: no consent id; server allows content without minting from flags
+        allowContentAnalysis: false,
       }),
     });
     show('step-progress');
@@ -435,8 +456,14 @@ function startPoll() {
       if (!job.running) {
         clearInterval(state.pollTimer);
         state.pollTimer = null;
+        // done ≠ error/cancelled (strict)
         if (job.phase === 'cancelled' || job.phase === 'error') {
           alert(job.message || job.error || '終了しました');
+          show('step-confirm');
+          return;
+        }
+        if (job.phase !== 'done') {
+          alert(job.message || '予期しない終了状態です');
           show('step-confirm');
           return;
         }
@@ -467,12 +494,30 @@ async function loadResults(scanRunId) {
     )
     .join('');
 
+  const rec = data.recommendations?.recommend || [];
+  const review = data.recommendations?.reviewOnly || [];
   const groups = [
-    ...(data.duplicates?.l3 || []).map((g) => ({ ...g, kind: '同じ内容' })),
-    ...(data.duplicates?.l4 || []).map((g) => ({
-      ...g,
-      kind: g.confidence === 'image_exact' ? '同じ見た目' : '似ている写真',
+    ...rec.map((r) => ({
+      kind: 'おすすめ（同じ内容・残すファイルあり）',
+      level: 'L3',
+      members: [r.keep, ...(r.removeCandidates || [])].filter(Boolean),
+      potential_bytes: r.potentialBytes,
+      recommendNote: '実行はまだできません（確認のみ）',
     })),
+    ...(data.duplicates?.l3 || []).map((g) => ({ ...g, kind: '同じ内容' })),
+    ...review
+      .filter((r) => r.kind === 'pixel_exact' || r.kind === 'similar')
+      .slice(0, 30)
+      .map((r) => ({
+        kind:
+          r.kind === 'pixel_exact'
+            ? '同じ見た目（確認のみ）'
+            : '似ている写真（確認のみ）',
+        level: 'L4',
+        members: r.members || [],
+        potential_bytes: r.potentialBytes,
+        confidence: r.confidence,
+      })),
     ...(data.duplicates?.l1 || []).map((g) => ({ ...g, kind: '名前と大きさの候補' })),
   ];
 
@@ -488,7 +533,9 @@ async function loadResults(scanRunId) {
             g.level === 'L4' && a && b && aId && bId && data.scanRunId;
           return `<article class="group">
             <h4>${escapeHtml(g.kind)}</h4>
-            <div class="meta">${members.length} 件 · 見込み ${fmtSize(g.potential_bytes)}</div>
+            <div class="meta">${members.length} 件 · 見込み ${fmtSize(g.potential_bytes)}${
+              g.recommendNote ? ` · ${escapeHtml(g.recommendNote)}` : ''
+            }</div>
             <ul>${members
               .slice(0, 6)
               .map((m) => `<li>${escapeHtml(m.name || m.path)}${m.protected ? '（守り中）' : ''}</li>`)

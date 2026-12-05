@@ -1,6 +1,6 @@
 /**
- * Destructive actions are always blocked in GOAL 01.
- * Shared by API and critical-safety probes (no hardcoded checklist true).
+ * Destructive actions are blocked on normal / real-data UI.
+ * Testdata quarantine is a separate organize path (GOAL 04-E), not Recycle Bin.
  */
 
 export const DESTRUCTIVE_ACTIONS = Object.freeze([
@@ -23,7 +23,7 @@ export function blockDestructiveAction(action) {
     blocked: true,
     action: name,
     status: 403,
-    error: `GOAL 01 では「${name}」は禁止されています`,
+    error: `「${name}」は通常 UI では禁止されています（実データ削除・ごみ箱は不可）`,
   };
 }
 

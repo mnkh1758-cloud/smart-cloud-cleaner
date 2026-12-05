@@ -130,6 +130,93 @@ export function getConsent(consentId) {
   return sessions.get(String(consentId)) || null;
 }
 
+/**
+ * Verify a previously issued consent still matches the selection (GOAL 04-A).
+ * Does not mint a new consent from client start flags.
+ */
+export function verifyConsentForSelection(consentId, selection = {}) {
+  prune();
+  const session = getConsent(consentId);
+  if (!session?.allowContentAnalysis) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'CONSENT_MISSING_OR_EXPIRED',
+      error: '保存済みの同意が見つからないか期限切れです',
+    };
+  }
+  if (!criticalSafetyOk()) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'CRITICAL_SAFETY_FAIL',
+      error: '重大安全チェック未通過のため同意を利用できません',
+    };
+  }
+
+  const folders = (selection.folders || []).map((f) => path.resolve(f));
+  const files = (selection.files || []).map((f) => path.resolve(f));
+  const reference = selection.reference
+    ? path.resolve(selection.reference)
+    : null;
+
+  const sessionRoots = new Set(
+    (session.roots || []).map((r) => path.resolve(r).toLowerCase()),
+  );
+  const sessionFiles = new Set(
+    (session.files || []).map((f) => path.resolve(f).toLowerCase()),
+  );
+  const sessionRef = session.reference
+    ? path.resolve(session.reference).toLowerCase()
+    : null;
+
+  for (const r of folders) {
+    if (!sessionRoots.has(r.toLowerCase())) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'CONSENT_SCOPE_MISMATCH',
+        error: '同意の範囲と選択フォルダが一致しません',
+      };
+    }
+  }
+  for (const f of files) {
+    const fl = f.toLowerCase();
+    const underRoot = [...sessionRoots].some((root) => {
+      const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+      return fl === root || fl.startsWith(prefix.toLowerCase());
+    });
+    if (!sessionFiles.has(fl) && !underRoot) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'CONSENT_SCOPE_MISMATCH',
+        error: '同意の範囲と選択ファイルが一致しません',
+      };
+    }
+  }
+  if (reference) {
+    const rl = reference.toLowerCase();
+    const okRef =
+      (sessionRef && sessionRef === rl) ||
+      sessionFiles.has(rl) ||
+      [...sessionRoots].some((root) => {
+        const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+        return rl === root || rl.startsWith(prefix.toLowerCase());
+      });
+    if (!okRef) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'CONSENT_SCOPE_MISMATCH',
+        error: '同意の範囲と基準ファイルが一致しません',
+      };
+    }
+  }
+
+  return { ok: true, consent: session };
+}
+
 export function clearAllConsents() {
   sessions.clear();
 }
