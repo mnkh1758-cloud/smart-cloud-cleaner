@@ -1,5 +1,6 @@
-﻿# Create Desktop shortcut only when safe (GOAL 02-F).
-# Hold if Desktop is OneDrive-synced or shortcut would overwrite.
+﻿# Create Desktop shortcut (GOAL 03-F exception).
+# Allowed even if Desktop is OneDrive-synced. Never overwrite existing .lnk.
+# Does not change sync settings or move the app/DB to OneDrive.
 $ErrorActionPreference = 'Stop'
 $AppRoot = Split-Path -Parent $PSScriptRoot
 $Vbs = Join-Path $AppRoot 'scripts\SmartCleaner.vbs'
@@ -9,36 +10,25 @@ $ShortcutPath = Join-Path $Desktop 'Smart Cleaner.lnk'
 
 Write-Host "Desktop: $Desktop"
 
-function Test-PathUnderOneDrive([string]$p) {
-  $od = @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial) | Where-Object { $_ }
-  foreach ($root in $od) {
-    if (-not $root) { continue }
-    $r = [IO.Path]::GetFullPath($root).TrimEnd('\')
-    $t = [IO.Path]::GetFullPath($p)
-    if ($t.StartsWith($r + '\', [StringComparison]::OrdinalIgnoreCase) -or
-        $t.Equals($r, [StringComparison]::OrdinalIgnoreCase)) {
-      return $true
-    }
-  }
-  # Known CloudFiles reparse / status
-  try {
-    $item = Get-Item -LiteralPath $Desktop -Force
-    if ($item.Attributes.ToString() -match 'ReparsePoint') {
-      # Heuristic: desktop under user profile OneDrive folder names
-      if ($Desktop -match '\\OneDrive') { return $true }
-    }
-  } catch {}
-  if ($Desktop -match '\\OneDrive') { return $true }
-  return $false
-}
-
 $result = [ordered]@{
   created = $false
   held = $false
   reason = $null
   shortcutPath = $ShortcutPath
   desktop = $Desktop
+  onedriveDesktop = $false
 }
+
+$odRoots = @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial) | Where-Object { $_ }
+foreach ($root in $odRoots) {
+  $r = [IO.Path]::GetFullPath($root).TrimEnd('\')
+  $t = [IO.Path]::GetFullPath($Desktop)
+  if ($t.StartsWith($r + '\', [StringComparison]::OrdinalIgnoreCase) -or
+      $t.Equals($r, [StringComparison]::OrdinalIgnoreCase)) {
+    $result.onedriveDesktop = $true
+  }
+}
+if ($Desktop -match '\\OneDrive') { $result.onedriveDesktop = $true }
 
 if (-not (Test-Path $Vbs)) {
   $result.held = $true
@@ -47,16 +37,17 @@ if (-not (Test-Path $Vbs)) {
   exit 2
 }
 
-if (Test-PathUnderOneDrive $Desktop) {
+if (-not (Test-Path $Ico)) {
   $result.held = $true
-  $result.reason = 'デスクトップが OneDrive 同期配下のためショートカット作成を保留しました'
+  $result.reason = "アイコンが見つかりません: $Ico"
   $result | ConvertTo-Json -Compress
-  exit 0
+  exit 2
 }
 
-if (Test-Path $ShortcutPath) {
+if (Test-Path -LiteralPath $ShortcutPath) {
   $result.held = $true
-  $result.reason = '既存のショートカットを上書きしないため保留しました'
+  $result.reason = '既存のショートカットを上書きしないため作成しませんでした'
+  $result.created = $false
   $result | ConvertTo-Json -Compress
   exit 0
 }
@@ -68,10 +59,14 @@ $sc.Arguments = '"' + $Vbs + '"'
 $sc.WorkingDirectory = $AppRoot
 $sc.WindowStyle = 1
 $sc.Description = 'Smart Cleaner — かんたん写真・ファイル整理'
-if (Test-Path $Ico) { $sc.IconLocation = "$Ico,0" }
+$sc.IconLocation = "$Ico,0"
 $sc.Save()
 
 $result.created = $true
-$result.reason = 'デスクトップにショートカットを作成しました'
+$result.reason = if ($result.onedriveDesktop) {
+  'GOAL 03 例外として OneDrive Desktop にショートカットを1つ作成しました（同期設定は変更なし）'
+} else {
+  'デスクトップにショートカットを作成しました'
+}
 $result | ConvertTo-Json -Compress
 exit 0

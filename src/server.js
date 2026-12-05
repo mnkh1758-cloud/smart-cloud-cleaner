@@ -43,7 +43,7 @@ import { buildCapacityReport, writeCapacityReport } from './report/capacity.js';
 import { runTestdataEngine } from './engine/pipeline.js';
 import { supportedImageExts } from './image/analyze.js';
 import { listModes } from './selection/modes.js';
-import { buildScopeConfirm } from './selection/scope.js';
+import { rebuildConfirmFromClient } from './selection/scope.js';
 import {
   pickFolder,
   pickFiles,
@@ -55,7 +55,11 @@ import {
   startConfirmedJob,
   requestCancel,
 } from './job/runner.js';
-import { buildThumbBuffer } from './thumbs/serve.js';
+import {
+  buildThumbBuffer,
+  buildThumbBufferByIds,
+} from './thumbs/serve.js';
+import { issueConsent } from './safety/sessionConsent.js';
 
 ensureAppDirs();
 getDb();
@@ -134,26 +138,34 @@ app.post('/api/paths/normalize', requireCsrf, (req, res) => {
 
 app.post('/api/scope/confirm', requireCsrf, (req, res) => {
   try {
-    const confirm = buildScopeConfirm(req.body?.modeId, {
-      folders: req.body?.folders || [],
-      files: req.body?.files || [],
-      reference: req.body?.reference || null,
-    });
+    const confirm = rebuildConfirmFromClient(req.body);
     res.json(confirm);
   } catch (err) {
     res.status(400).json({ error: String(err.message || err) });
   }
 });
 
-app.post('/api/job/start', requireCsrf, async (req, res) => {
-  const confirm =
-    req.body?.confirm ||
-    buildScopeConfirm(req.body?.modeId, {
+app.post('/api/consent', requireCsrf, (req, res) => {
+  try {
+    const result = issueConsent({
+      modeId: req.body?.modeId,
       folders: req.body?.folders || [],
       files: req.body?.files || [],
       reference: req.body?.reference || null,
+      allowContentAnalysis: req.body?.allowContentAnalysis === true,
     });
-  const started = await startConfirmedJob(confirm);
+    if (!result.ok) {
+      return res.status(result.status || 400).json(result);
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || err) });
+  }
+});
+
+app.post('/api/job/start', requireCsrf, async (req, res) => {
+  // Always rebuild server-side; never trust client analysis flags alone
+  const started = await startConfirmedJob(req.body || {});
   if (!started.ok) {
     return res.status(started.status || 400).json(started);
   }
@@ -162,9 +174,17 @@ app.post('/api/job/start', requireCsrf, async (req, res) => {
 
 app.get('/api/thumb', async (req, res) => {
   try {
-    const raw = req.query.path;
-    if (!raw) return res.status(400).json({ error: 'path が必要です' });
-    const buf = await buildThumbBuffer(String(raw));
+    let buf;
+    if (req.query.scanRunId && req.query.fileId) {
+      buf = await buildThumbBufferByIds(req.query.scanRunId, req.query.fileId);
+    } else if (req.query.path) {
+      // Legacy path form — still gated to testdata / consent scope
+      buf = await buildThumbBuffer(String(req.query.path));
+    } else {
+      return res
+        .status(400)
+        .json({ error: 'scanRunId+fileId（推奨）または path が必要です' });
+    }
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Cache-Control', 'private, max-age=60');
     res.send(buf);
@@ -230,8 +250,8 @@ app.get('/api/dashboard', (_req, res) => {
     safety: {
       bind: '127.0.0.1 only',
       contentRead: false,
-      hashing: 'testdata-only',
-      imageAnalysis: 'testdata-only',
+      hashing: 'testdata-or-consented-session',
+      imageAnalysis: 'testdata-or-consented-session',
       imageFormats: supportedImageExts(),
       deleteMoveRename: false,
       google: false,
@@ -239,7 +259,8 @@ app.get('/api/dashboard', (_req, res) => {
       writeRoots: ['data', 'logs', 'reports', 'testdata'],
       critical: crit,
       analysisGateOpen: criticalSafetyAllowsAnalysis(),
-      realDataAnalysis: 'blocked-until-goal-03',
+      realDataAnalysis: 'consent-gated',
+      onlineOnly: 'held-no-content-read',
     },
     provider: {
       id: provider.id,
@@ -331,11 +352,13 @@ app.post('/api/duplicates/sha256', requireCsrf, async (req, res) => {
     const run = getLatestScanSummary();
     const row = getDb().prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId) || run;
     if (!row) return res.status(400).json({ error: 'スキャンがありません' });
-    const gate = gateContentAnalysis(row.root_path, 'SHA-256');
+    const gate = gateContentAnalysis(row.root_path, 'SHA-256', {
+      consentId: req.body?.consentId,
+    });
     if (!gate.allowed) {
       return res.status(403).json({
         error: gate.reason,
-        code: gate.code || 'REAL_DATA_ANALYSIS_BLOCKED',
+        code: gate.code || 'REAL_DATA_NEEDS_CONSENT',
       });
     }
     const built = await buildExactHashGroups(scanRunId);
@@ -428,11 +451,13 @@ app.post('/api/duplicates/image', requireCsrf, async (req, res) => {
       getDb().prepare(`SELECT * FROM scan_runs WHERE id = ?`).get(scanRunId) ||
       getLatestScanSummary();
     if (!row) return res.status(400).json({ error: 'スキャンがありません' });
-    const gate = gateContentAnalysis(row.root_path, '画像解析');
+    const gate = gateContentAnalysis(row.root_path, '画像解析', {
+      consentId: req.body?.consentId,
+    });
     if (!gate.allowed) {
       return res.status(403).json({
         error: gate.reason,
-        code: gate.code || 'REAL_DATA_ANALYSIS_BLOCKED',
+        code: gate.code || 'REAL_DATA_NEEDS_CONSENT',
       });
     }
     const built = await buildImageSimilarGroups(scanRunId, {
@@ -500,7 +525,7 @@ function listenWithPortFallback(startPort, attempts = 5) {
       console.log(`詳細画面: ${url}admin.html`);
       console.log(`DB: ${config.dbPath}`);
       console.log(
-        'Bind: 127.0.0.1 のみ / 削除・改名なし / 起動時自動調査なし / 内容解析は testdata のみ',
+        'Bind: 127.0.0.1 のみ / 削除・改名なし / 起動時自動調査なし / 実データ内容解析はセッション同意時のみ',
       );
       audit('server_start', {
         url,

@@ -19,28 +19,41 @@
 
     <main>
       <section class="hero-panel" id="step-home">
-        <h1 class="hero-title">写真やファイルの整理を、やさしく始めます</h1>
-        <p class="hero-lead">フォルダを選んで「調べる」を押すだけ。勝手に消しません。Google ドライブはまだ使えません（将来の予定）。</p>
-        <div class="cta-row">
-          <button type="button" class="btn-xl primary" id="btn-start">はじめる</button>
+        <h1 class="hero-title">どこを調べますか？</h1>
+        <p class="hero-lead">好きな場所を選ぶだけです。勝手に消しません。PC全体は調べません。</p>
+        <div class="place-grid" id="place-grid">
+          <button type="button" class="place-card" data-place="folder">
+            <span class="place-title">フォルダ</span>
+            <span class="place-desc">パソコンのフォルダを選んで調べます</span>
+          </button>
+          <button type="button" class="place-card" data-place="files">
+            <span class="place-title">ファイル</span>
+            <span class="place-desc">選んだファイルどうしだけを比べます</span>
+          </button>
+          <button type="button" class="place-card" data-place="onedrive">
+            <span class="place-title">OneDrive</span>
+            <span class="place-desc">OneDrive のフォルダを選んで調べます</span>
+          </button>
+          <button type="button" class="place-card" data-place="usb">
+            <span class="place-title">USB</span>
+            <span class="place-desc">USB メモリなどのフォルダを選びます</span>
+          </button>
+        </div>
+        <p class="soft future">Google ドライブ / Google フォト … 将来の予定です</p>
+        <div class="cta-row wrap">
+          <button type="button" class="btn-lg" id="btn-use-testdata">テスト用フォルダで試す</button>
+          <button type="button" class="btn-lg" id="btn-find-similar">このファイルに似たものを探す</button>
         </div>
       </section>
 
-      <section class="panel hidden" id="step-mode">
-        <h2>どうやって調べますか？</h2>
-        <p class="soft">難しい言葉はありません。いちばん近いものを選んでください。</p>
-        <div class="mode-grid" id="mode-grid"></div>
-        <p class="soft future">Google ドライブ / Google フォト … 将来の予定です</p>
-      </section>
-
       <section class="panel hidden" id="step-select">
-        <h2>調べる場所を選びます</h2>
-        <p class="soft" id="select-hint">ボタンを押すと、Windows のフォルダ選択が開きます。</p>
+        <h2 id="select-title">調べる場所を選びます</h2>
+        <p class="soft" id="select-hint">ボタンを押すと、Windows の選択画面が開きます。</p>
         <div class="cta-row wrap">
           <button type="button" class="btn-lg primary" id="btn-pick-folder">フォルダを選ぶ</button>
-          <button type="button" class="btn-lg" id="btn-pick-files">ファイルを選ぶ</button>
+          <button type="button" class="btn-lg primary" id="btn-pick-files">ファイルを選ぶ</button>
           <button type="button" class="btn-lg" id="btn-pick-ref">基準のファイルを選ぶ</button>
-          <button type="button" class="btn-lg" id="btn-use-testdata">テスト用フォルダを使う</button>
+          <button type="button" class="btn-lg" id="btn-add-folder">フォルダを追加</button>
         </div>
         <div
           class="dropzone"
@@ -53,13 +66,17 @@
         <div class="chosen" id="chosen-list"></div>
         <div class="cta-row">
           <button type="button" class="btn-xl primary" id="btn-confirm" disabled>この内容で進む</button>
-          <button type="button" class="btn-lg" id="btn-back-mode">もどる</button>
+          <button type="button" class="btn-lg" id="btn-back-home">もどる</button>
         </div>
       </section>
 
       <section class="panel hidden" id="step-confirm">
         <h2>これでよろしいですか？</h2>
         <div class="confirm-box" id="confirm-box"></div>
+        <label class="consent-row hidden" id="consent-row">
+          <input type="checkbox" id="chk-content-consent" />
+          <span>選んだ場所の<strong>中身</strong>も調べてよい（この回だけ・オンライン専用は除く）</span>
+        </label>
         <div class="cta-row">
           <button type="button" class="btn-xl primary" id="btn-run">調べはじめる</button>
           <button type="button" class="btn-lg" id="btn-back-select">選びなおす</button>
@@ -96,7 +113,7 @@
         </div>
         <div class="protect-box">
           <h3>守る（消さない）</h3>
-          <p class="soft">大切なファイルの場所を登録できます。削除ボタンは動きません。</p>
+          <p class="soft">大切なファイルの場所を登録できます。消す機能はありません。</p>
           <div class="cta-row wrap">
             <input type="text" id="protect-path" class="field" placeholder="守るフォルダやファイルの場所" />
             <input type="text" id="protect-label" class="field narrow" placeholder="メモ（任意）" />
@@ -104,9 +121,9 @@
           </div>
           <ul id="protect-list" class="plain-list"></ul>
         </div>
+        <div class="history-box" id="history-box"></div>
         <div class="cta-row wrap">
           <button type="button" class="btn-xl primary" id="btn-again">もういちど調べる</button>
-          <button type="button" class="btn-lg danger-look" id="btn-delete-fake" title="安全のため使えません">消す（使えません）</button>
         </div>
         <p class="soft" id="history-note"></p>
       </section>

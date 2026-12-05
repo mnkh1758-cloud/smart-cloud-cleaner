@@ -2,12 +2,16 @@ const state = {
   csrf: '',
   modes: [],
   modeId: null,
+  place: null,
   folders: [],
   files: [],
   reference: null,
   confirm: null,
+  allowContentAnalysis: false,
   pollTimer: null,
   testDataDir: '',
+  oneDriveRoot: '',
+  lastScanRunId: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -78,65 +82,180 @@ function renderChosen() {
   );
 }
 
-function renderModes() {
-  $('mode-grid').innerHTML = state.modes
-    .map(
-      (m) => `<button type="button" class="mode-card" data-mode="${escapeHtml(m.id)}">
-        <span class="mode-title">${escapeHtml(m.label)}</span>
-        <span class="mode-desc">${escapeHtml(m.description)}</span>
-      </button>`,
-    )
-    .join('');
-  for (const btn of $('mode-grid').querySelectorAll('.mode-card')) {
-    btn.addEventListener('click', () => {
-      state.modeId = btn.dataset.mode;
-      state.folders = [];
-      state.files = [];
-      state.reference = null;
-      const mode = state.modes.find((x) => x.id === state.modeId);
-      $('btn-pick-folder').style.display = mode?.needsFolders ? '' : 'none';
-      $('btn-pick-files').style.display = mode?.needsFiles ? '' : 'none';
-      $('btn-pick-ref').style.display = mode?.needsReference ? '' : 'none';
-      $('select-hint').textContent = mode?.description || '';
-      renderChosen();
-      show('step-select');
-    });
+function configureSelectUi() {
+  const mode = state.modeId;
+  const needsFolder = mode === 'A' || mode === 'B' || mode === 'D';
+  const needsFiles = mode === 'C';
+  const needsRef = mode === 'D';
+  $('btn-pick-folder').style.display = needsFolder ? '' : 'none';
+  $('btn-add-folder').style.display = needsFolder ? '' : 'none';
+  $('btn-pick-files').style.display = needsFiles ? '' : 'none';
+  $('btn-pick-ref').style.display = needsRef ? '' : 'none';
+  if (mode === 'A') {
+    $('select-title').textContent = 'フォルダを選んでください';
+    $('select-hint').textContent =
+      '1つ以上のフォルダを選べます。選んだフォルダの中だけを調べます。';
+  } else if (mode === 'B') {
+    $('select-title').textContent = '比べるフォルダを選んでください';
+    $('select-hint').textContent = '2つ以上のフォルダを選んでください。';
+  } else if (mode === 'C') {
+    $('select-title').textContent = '比べるファイルを選んでください';
+    $('select-hint').textContent =
+      'ファイルだけを比べます。入っているフォルダ全体は調べません。';
+  } else if (mode === 'D') {
+    $('select-title').textContent = '基準のファイルと、探すフォルダ';
+    $('select-hint').textContent =
+      '似たものを探す範囲のフォルダと、基準のファイルを選んでください。';
   }
+}
+
+function enterPlace(place) {
+  state.place = place;
+  state.folders = [];
+  state.files = [];
+  state.reference = null;
+  if (place === 'files') {
+    state.modeId = 'C';
+  } else if (place === 'folder' || place === 'onedrive' || place === 'usb') {
+    state.modeId = 'A';
+  }
+  configureSelectUi();
+  renderChosen();
+  show('step-select');
 }
 
 async function boot() {
   const dash = await api('/api/dashboard');
   state.csrf = dash.csrfToken;
   state.testDataDir = dash.testDataDir || '';
+  state.oneDriveRoot = dash.provider?.root?.path || '';
   const modes = await api('/api/modes');
   state.modes = modes.modes || [];
-  renderModes();
 
   const hist = dash.history;
   if (hist?.lastTargets) {
     $('history-note').textContent =
       '前回選んだ場所の記録があります。もういちど調べるときは、また確認画面が出ます。';
   }
+  if (hist?.jobs?.length) {
+    $('history-box').innerHTML =
+      '<h3>最近の調べ</h3><ul class="plain-list">' +
+      hist.jobs
+        .slice(0, 5)
+        .map(
+          (j) =>
+            `<li>${escapeHtml(j.at || '')} — ${escapeHtml(j.message || j.error || '')}</li>`,
+        )
+        .join('') +
+      '</ul>';
+  }
+
+  // Testdata-only deep links for UI screenshots / demos (never real folders)
+  const params = new URLSearchParams(location.search);
+  const screen = params.get('screen');
+  if (screen === 'select' || screen === 'confirm' || screen === 'results') {
+    state.modeId = 'A';
+    state.place = 'testdata';
+    state.folders = state.testDataDir ? [state.testDataDir] : [];
+    state.files = [];
+    state.reference = null;
+    configureSelectUi();
+    renderChosen();
+    if (screen === 'select') {
+      show('step-select');
+    } else if (screen === 'confirm') {
+      const confirm = await api('/api/scope/confirm', {
+        method: 'POST',
+        body: JSON.stringify({
+          modeId: 'A',
+          folders: state.folders,
+          files: [],
+          reference: null,
+        }),
+      });
+      state.confirm = confirm;
+      $('consent-row').classList.add('hidden');
+      const labels = confirm.easyLabels || {};
+      $('confirm-box').innerHTML = `
+        <p><strong>やり方:</strong> ${escapeHtml(labels.mode || '')}</p>
+        <p>${escapeHtml(confirm.confirmMessage || '')}</p>
+        <p><strong>フォルダ:</strong> テスト用</p>`;
+      show('step-confirm');
+    } else if (screen === 'results') {
+      const started = await api('/api/job/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          modeId: 'A',
+          folders: state.folders,
+          files: [],
+          allowContentAnalysis: true,
+        }),
+      });
+      if (started.ok) {
+        show('step-progress');
+        startPoll();
+      }
+    }
+  }
 }
 
-$('btn-start').addEventListener('click', () => show('step-mode'));
-$('btn-back-mode').addEventListener('click', () => show('step-mode'));
+for (const btn of document.querySelectorAll('.place-card')) {
+  btn.addEventListener('click', () => enterPlace(btn.dataset.place));
+}
+
+$('btn-back-home').addEventListener('click', () => show('step-home'));
 $('btn-back-select').addEventListener('click', () => show('step-select'));
 $('btn-again').addEventListener('click', () => {
   state.confirm = null;
-  show('step-mode');
+  state.allowContentAnalysis = false;
+  show('step-home');
 });
+
+$('btn-use-testdata').addEventListener('click', () => {
+  state.modeId = 'A';
+  state.place = 'testdata';
+  state.folders = state.testDataDir ? [state.testDataDir] : [];
+  state.files = [];
+  state.reference = null;
+  configureSelectUi();
+  renderChosen();
+  show('step-select');
+});
+
+$('btn-find-similar').addEventListener('click', () => {
+  state.modeId = 'D';
+  state.place = 'similar';
+  state.folders = [];
+  state.files = [];
+  state.reference = null;
+  configureSelectUi();
+  renderChosen();
+  show('step-select');
+});
+
+async function pickFolder() {
+  const data = await api('/api/pick/folder', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  if (data.folder) {
+    if (!state.folders.includes(data.folder)) state.folders.push(data.folder);
+    if (state.folders.length >= 2) state.modeId = 'B';
+    configureSelectUi();
+    renderChosen();
+  }
+}
 
 $('btn-pick-folder').addEventListener('click', async () => {
   try {
-    const data = await api('/api/pick/folder', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    if (data.folder) {
-      if (!state.folders.includes(data.folder)) state.folders.push(data.folder);
-      renderChosen();
-    }
+    await pickFolder();
+  } catch (err) {
+    alert(String(err.message || err));
+  }
+});
+$('btn-add-folder').addEventListener('click', async () => {
+  try {
+    await pickFolder();
   } catch (err) {
     alert(String(err.message || err));
   }
@@ -172,13 +291,6 @@ $('btn-pick-ref').addEventListener('click', async () => {
   }
 });
 
-$('btn-use-testdata').addEventListener('click', () => {
-  if (state.testDataDir) {
-    state.folders = [state.testDataDir];
-    renderChosen();
-  }
-});
-
 const dz = $('dropzone');
 dz.addEventListener('dragover', (e) => {
   e.preventDefault();
@@ -189,13 +301,12 @@ dz.addEventListener('drop', async (e) => {
   e.preventDefault();
   dz.classList.remove('active');
   const paths = [];
-  // Browser may not expose full paths; try File.path (Electron-like) or name fallback via API
   for (const file of e.dataTransfer.files || []) {
     if (file.path) paths.push(file.path);
   }
   if (!paths.length) {
     alert(
-      'このブラウザではドロップした場所のフルパスが取れません。上の「フォルダを選ぶ」ボタンを使ってください。',
+      'このブラウザではドロップした場所のフルパスが取れません。上の選択ボタンを使ってください。',
     );
     return;
   }
@@ -210,6 +321,7 @@ dz.addEventListener('drop', async (e) => {
     for (const f of data.files || []) {
       if (!state.files.includes(f)) state.files.push(f);
     }
+    if (state.folders.length >= 2 && state.modeId === 'A') state.modeId = 'B';
     renderChosen();
   } catch (err) {
     alert(String(err.message || err));
@@ -225,6 +337,7 @@ $('btn-confirm').addEventListener('click', async () => {
         folders: state.folders,
         files: state.files,
         reference: state.reference,
+        allowContentAnalysis: false,
       }),
     });
     if (!confirm.ok) {
@@ -232,6 +345,14 @@ $('btn-confirm').addEventListener('click', async () => {
       return;
     }
     state.confirm = confirm;
+    state.allowContentAnalysis = false;
+    $('chk-content-consent').checked = false;
+    const consentRow = $('consent-row');
+    if (confirm.needsContentConsent) {
+      consentRow.classList.remove('hidden');
+    } else {
+      consentRow.classList.add('hidden');
+    }
     const labels = confirm.easyLabels || {};
     $('confirm-box').innerHTML = `
       <p><strong>やり方:</strong> ${escapeHtml(labels.mode || '')}</p>
@@ -260,9 +381,17 @@ $('btn-confirm').addEventListener('click', async () => {
 
 $('btn-run').addEventListener('click', async () => {
   try {
+    const wantContent = $('chk-content-consent')?.checked === true;
+    state.allowContentAnalysis = wantContent;
     await api('/api/job/start', {
       method: 'POST',
-      body: JSON.stringify({ confirm: state.confirm }),
+      body: JSON.stringify({
+        modeId: state.modeId,
+        folders: state.folders,
+        files: state.files,
+        reference: state.reference,
+        allowContentAnalysis: wantContent || !state.confirm?.needsContentConsent,
+      }),
     });
     show('step-progress');
     startPoll();
@@ -279,14 +408,6 @@ $('btn-cancel').addEventListener('click', async () => {
   }
 });
 
-$('btn-delete-fake').addEventListener('click', async () => {
-  try {
-    await api('/api/delete', { method: 'POST', body: JSON.stringify({}) });
-  } catch (err) {
-    alert('消す機能は安全のため使えません。\n' + String(err.message || err));
-  }
-});
-
 $('btn-protect').addEventListener('click', async () => {
   try {
     await api('/api/protect', {
@@ -298,7 +419,7 @@ $('btn-protect').addEventListener('click', async () => {
     });
     $('protect-path').value = '';
     $('protect-label').value = '';
-    await loadResults();
+    await loadResults(state.lastScanRunId);
   } catch (err) {
     alert(String(err.message || err));
   }
@@ -319,7 +440,8 @@ function startPoll() {
           show('step-confirm');
           return;
         }
-        await loadResults(job.result?.scanRunId);
+        state.lastScanRunId = job.result?.scanRunId || null;
+        await loadResults(state.lastScanRunId);
         show('step-results');
       }
     } catch (err) {
@@ -333,7 +455,7 @@ async function loadResults(scanRunId) {
   const data = await api(`/api/results${q}`);
   const cap = data.capacity?.capacitySeparated;
   $('result-summary').innerHTML = [
-    ['確定できそうな節約', fmtSize(cap?.confirmed ?? cap?.exact)],
+    ['確定できそうな節約', fmtSize(cap?.reclaimable?.confirmed ?? cap?.confirmed)],
     ['同じ内容（SHA）', fmtSize(cap?.reclaimable?.shaExact ?? cap?.shaExact)],
     ['同じ見た目（ピクセル）', fmtSize(cap?.reclaimable?.pixelExact ?? cap?.pixelExact)],
     ['似ている（参考・未確定）', fmtSize(cap?.reclaimable?.similar ?? cap?.similar)],
@@ -358,22 +480,22 @@ async function loadResults(scanRunId) {
     ? groups
         .map((g) => {
           const members = g.members || [];
+          const a = members[0];
+          const b = members[1];
+          const aId = a?.file_id ?? a?.id;
+          const bId = b?.file_id ?? b?.id;
           const canCompare =
-            g.level === 'L4' &&
-            members.length >= 2 &&
-            String(members[0].path || '')
-              .toLowerCase()
-              .includes('testdata');
+            g.level === 'L4' && a && b && aId && bId && data.scanRunId;
           return `<article class="group">
             <h4>${escapeHtml(g.kind)}</h4>
-            <div class="meta">${members.length} 件 · 見込み ${fmtSize(g.potential_bytes)} · ${escapeHtml(g.confidence || '')}</div>
+            <div class="meta">${members.length} 件 · 見込み ${fmtSize(g.potential_bytes)}</div>
             <ul>${members
               .slice(0, 6)
               .map((m) => `<li>${escapeHtml(m.name || m.path)}${m.protected ? '（守り中）' : ''}</li>`)
               .join('')}</ul>
             ${
               canCompare
-                ? `<button type="button" class="compare-btn" data-a="${escapeHtml(members[0].path)}" data-b="${escapeHtml(members[1].path)}">ならべて見る</button>`
+                ? `<button type="button" class="compare-btn" data-sid="${escapeHtml(String(data.scanRunId))}" data-a="${escapeHtml(String(aId))}" data-b="${escapeHtml(String(bId))}" data-an="${escapeHtml(a.name || '')}" data-bn="${escapeHtml(b.name || '')}">ならべて見る</button>`
                 : ''
             }
           </article>`;
@@ -383,13 +505,14 @@ async function loadResults(scanRunId) {
 
   for (const btn of $('result-groups').querySelectorAll('.compare-btn')) {
     btn.addEventListener('click', () => {
+      const sid = btn.dataset.sid;
       const a = btn.dataset.a;
       const b = btn.dataset.b;
       $('compare').classList.remove('hidden');
-      $('compare-a').src = `/api/thumb?path=${encodeURIComponent(a)}`;
-      $('compare-b').src = `/api/thumb?path=${encodeURIComponent(b)}`;
-      $('compare-a-cap').textContent = a;
-      $('compare-b-cap').textContent = b;
+      $('compare-a').src = `/api/thumb?scanRunId=${encodeURIComponent(sid)}&fileId=${encodeURIComponent(a)}`;
+      $('compare-b').src = `/api/thumb?scanRunId=${encodeURIComponent(sid)}&fileId=${encodeURIComponent(b)}`;
+      $('compare-a-cap').textContent = btn.dataset.an || '';
+      $('compare-b-cap').textContent = btn.dataset.bn || '';
     });
   }
 

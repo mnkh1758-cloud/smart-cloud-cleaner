@@ -1,18 +1,42 @@
 /**
- * Testdata-only thumbnail / compare image serving (GOAL 02-E).
- * Never serves raw absolute paths outside testdata.
+ * Thumbnail serving (GOAL 03-E).
+ * Prefer scanRunId + fileId binding; absolute path only if under testdata / consent.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { assertImageAnalysisAllowed } from '../safety/pathPolicy.js';
 import { isSupportedImagePath } from '../image/analyze.js';
+import { getDb } from '../db.js';
+import { criticalSafetyAllowsAnalysis } from '../safety/analysisGate.js';
 
 const MAX_EDGE = 480;
 
 /**
- * Resolve a safe testdata image path from a client token.
- * Client may send absolute path only if it canonicalizes under testdata.
+ * Resolve thumb from session/file ids (preferred).
+ */
+export function resolveThumbByIds(scanRunId, fileId) {
+  if (!criticalSafetyAllowsAnalysis()) {
+    throw new Error('重大安全チェック未通過のため画像を表示できません');
+  }
+  const sid = Number(scanRunId);
+  const fid = Number(fileId);
+  if (!sid || !fid) throw new Error('scanRunId と fileId が必要です');
+  const row = getDb()
+    .prepare(
+      `SELECT id, path, scan_run_id, locality FROM files
+       WHERE id = ? AND scan_run_id = ? AND is_dir = 0`,
+    )
+    .get(fid, sid);
+  if (!row) throw new Error('ファイルが見つかりません');
+  if (row.locality === 'online_only') {
+    throw new Error('オンライン専用ファイルは表示しません');
+  }
+  return resolveThumbPath(row.path);
+}
+
+/**
+ * Resolve a safe image path (testdata or active consent scope).
  */
 export function resolveThumbPath(raw) {
   const abs = assertImageAnalysisAllowed(raw);
@@ -27,9 +51,17 @@ export function resolveThumbPath(raw) {
 
 export async function buildThumbBuffer(rawPath) {
   const abs = resolveThumbPath(rawPath);
+  return encodeThumb(abs);
+}
+
+export async function buildThumbBufferByIds(scanRunId, fileId) {
+  const abs = resolveThumbByIds(scanRunId, fileId);
+  return encodeThumb(abs);
+}
+
+async function encodeThumb(abs) {
   const ext = path.extname(abs).toLowerCase();
   if (ext === '.bmp') {
-    // Re-encode via sharp after reading — sharp may not love all BMPs; use raw decode path
     const { decodeImageBuffer } = await import('../image/decode.js');
     const buf = fs.readFileSync(abs);
     const { width, height, rgb } = await decodeImageBuffer(buf, abs);

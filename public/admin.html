@@ -10,9 +10,9 @@
 <body>
   <div class="page">
     <header class="hero">
-      <p class="eyebrow">localhost のみ · GOAL-02 · 詳細モード</p>
+      <p class="eyebrow">localhost のみ · GOAL-03 · 詳細モード</p>
       <h1>Smart Cleaner</h1>
-      <p class="lede">詳細操作画面です。かんたん画面は <a href="/" style="color:var(--accent)">こちら</a>。削除・改名・実データの内容解析はしません。起動だけでは調査を開始しません。</p>
+      <p class="lede">詳細操作画面です。かんたん画面は <a href="/" style="color:var(--accent)">こちら</a>。削除・改名はしません。実データの中身解析はセッション同意が必要です。起動だけでは調査を開始しません。</p>
     </header>
 
     <section class="panel" id="status-panel">
@@ -29,7 +29,7 @@
         <button type="button" id="btn-report" class="secondary">容量レポート保存</button>
         <span id="scan-state" class="muted"></span>
       </div>
-      <p class="note">実 OneDrive は属性のみ。SHA-256 / 画像解析 / 参照保護抽出は専用 testdata（模擬Web含む）のみ許可されます。実データ内容解析は GOAL 03 まで拒否。</p>
+      <p class="note">実 OneDrive の中身解析は重大安全通過＋セッション同意時のみ。オンライン専用は読みません。参照保護抽出の自動適用は testdata 模擬Web向けです。</p>
     </section>
 
     <section class="panel">

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
+import { getAnalysisContext } from './analysisContext.js';
 
 /**
  * Resolve and validate a path is inside an allowed root (case-insensitive on Windows).
@@ -99,22 +100,68 @@ export function assertDbPathAllowed(dbPath = config.dbPath) {
 }
 
 /**
- * Content-read / SHA-256 / image analysis is only allowed under dedicated test data.
- * Real OneDrive roots are never allowed. Junction/symlink escapes are rejected.
+ * Whether abs is inside the active consent selection (roots / files / reference).
+ */
+function inActiveConsentScope(abs) {
+  const ctx = getAnalysisContext();
+  if (!ctx?.allowRealContent) return false;
+  const files = Array.isArray(ctx.files) ? ctx.files : [];
+  for (const f of files) {
+    if (path.resolve(f).toLowerCase() === abs.toLowerCase()) return true;
+  }
+  if (
+    ctx.reference &&
+    path.resolve(ctx.reference).toLowerCase() === abs.toLowerCase()
+  ) {
+    return true;
+  }
+  const roots = Array.isArray(ctx.roots) ? ctx.roots : [];
+  for (const root of roots) {
+    const r = path.resolve(root);
+    if (isUnder(r, abs) || r.toLowerCase() === abs.toLowerCase()) return true;
+  }
+  return false;
+}
+
+/**
+ * Content-read / SHA-256 / image analysis:
+ * - Always allowed under dedicated testdata (canonical).
+ * - Real paths only when an active consent context scopes them (GOAL 03).
+ * Junction/symlink escapes out of testdata are rejected for the testdata path.
  */
 export function assertContentReadAllowed(targetPath, purpose = '内容読み取り') {
+  assertNoAlternateStream(targetPath);
+  rejectTraversal(String(targetPath));
   const abs = path.resolve(targetPath);
   const canon = resolveCanonicalUnder(config.testDataDir, abs);
   if (canon) return canon;
 
+  if (inActiveConsentScope(abs)) {
+    // Prefer realpath when present; still must remain in consent scope
+    try {
+      if (fs.existsSync(abs)) {
+        const real = fs.realpathSync.native(abs);
+        if (!inActiveConsentScope(real)) {
+          throw new Error(
+            `${purpose}拒否: リンク経由で同意範囲外へ出ます: ${abs}`,
+          );
+        }
+        return path.resolve(real);
+      }
+    } catch (err) {
+      if (String(err.message || '').includes('拒否')) throw err;
+    }
+    return abs;
+  }
+
   const od = config.oneDriveRoot && path.resolve(config.oneDriveRoot);
   if (od && (isUnder(od, abs) || resolveCanonicalUnder(od, abs))) {
     throw new Error(
-      `実 OneDrive パスへの${purpose}は禁止されています（testdata のみ）`,
+      `実 OneDrive パスへの${purpose}は、セッション同意と重大安全通過が必要です`,
     );
   }
   throw new Error(
-    `${purpose}拒否: 専用テストデータ配下のみ許可: ${abs}`,
+    `${purpose}拒否: testdata 以外はセッション同意が必要です: ${abs}`,
   );
 }
 
@@ -193,11 +240,23 @@ export function classifyScanRoot(rootPath) {
 }
 
 /**
- * Whether content analysis (SHA / image) may run for a classified root.
- * GOAL 02: still testdata-only regardless of UI selection.
+ * Whether content analysis (SHA / image) may run for a classified root
+ * without a per-session real-data consent. Testdata is always eligible.
+ * Real roots need explicit consent (see sessionConsent / analysisContext).
  */
 export function contentAnalysisAllowedForRoot(classified) {
   return classified?.kind === 'testdata' && classified.contentHashAllowed === true;
+}
+
+/**
+ * Eligible for content analysis after consent (testdata or consented real).
+ */
+export function contentAnalysisEligibleWithConsent(classified, hasConsent) {
+  if (contentAnalysisAllowedForRoot(classified)) return true;
+  if (!hasConsent) return false;
+  return (
+    classified?.kind === 'local_folder' || classified?.kind === 'onedrive'
+  );
 }
 
 export function ensureAppDirs() {

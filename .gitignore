@@ -15,5 +15,7 @@ testdata/**/*.zip
 testdata/images/*
 testdata/duplicates/**
 testdata/mock-web/**
+testdata/strict-a/**
+testdata/strict-b/**
 !testdata/images/.gitkeep
 !testdata/mock-web/.gitkeep

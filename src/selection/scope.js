@@ -1,10 +1,18 @@
 /**
- * Scope confirmation (GOAL 02-C/D).
+ * Scope confirmation (GOAL 03-A/C/D).
+ * Server rebuilds confirm from selection — never trusts client analysis flags.
  */
 import path from 'node:path';
 import { validateSelection, getMode } from './modes.js';
-import { classifyScanRoot, contentAnalysisAllowedForRoot } from '../safety/pathPolicy.js';
+import {
+  classifyScanRoot,
+  contentAnalysisAllowedForRoot,
+} from '../safety/pathPolicy.js';
 import { gateContentAnalysis } from '../safety/analysisGate.js';
+import {
+  issueConsent,
+  selectionHasNonTestdata,
+} from '../safety/sessionConsent.js';
 import { config } from '../config.js';
 
 function classifyPath(p) {
@@ -15,10 +23,23 @@ function classifyPath(p) {
   }
 }
 
+function pathUnderTestdata(p) {
+  const abs = path.resolve(p);
+  const td = path.resolve(config.testDataDir);
+  const prefix = td.endsWith(path.sep) ? td : td + path.sep;
+  return (
+    abs.toLowerCase() === td.toLowerCase() ||
+    abs.toLowerCase().startsWith(prefix.toLowerCase())
+  );
+}
+
 /**
  * Build a human-readable confirm payload. Does not start analysis.
+ * @param {string} modeId
+ * @param {object} selection
+ * @param {{ allowContentAnalysis?: boolean }} [opts]
  */
-export function buildScopeConfirm(modeId, selection) {
+export function buildScopeConfirm(modeId, selection, opts = {}) {
   const validated = validateSelection(modeId, selection);
   if (!validated.ok) {
     return { ok: false, errors: validated.errors };
@@ -26,9 +47,6 @@ export function buildScopeConfirm(modeId, selection) {
 
   const { folders, files, reference } = validated.selection;
   const roots = [...folders];
-  if (reference) {
-    /* reference is a file; search scope is folders */
-  }
 
   const classifiedRoots = roots.map((r) => {
     const c = classifyPath(r);
@@ -37,58 +55,92 @@ export function buildScopeConfirm(modeId, selection) {
       path: c.abs || path.resolve(r),
       kind: c.kind,
       contentAnalysisAllowed: gate.allowed === true,
+      needsConsent: gate.needsConsent === true,
       gateReason: gate.allowed ? null : gate.reason,
       gateCode: gate.code || null,
     };
   });
 
-  const anyRealBlocked = classifiedRoots.some((r) => !r.contentAnalysisAllowed);
-  const allTestdata =
-    classifiedRoots.length > 0 &&
-    classifiedRoots.every((r) => r.kind === 'testdata' && r.contentAnalysisAllowed);
-
-  // Mode C: files only — gate each file's parent root class
   let fileGates = [];
   if (files.length) {
     fileGates = files.map((f) => {
       const abs = path.resolve(f);
-      const underTd = abs
-        .toLowerCase()
-        .startsWith(path.resolve(config.testDataDir).toLowerCase() + path.sep) ||
-        abs.toLowerCase() === path.resolve(config.testDataDir).toLowerCase();
+      const underTd = pathUnderTestdata(abs);
       const gate = underTd
         ? gateContentAnalysis(config.testDataDir)
-        : {
-            allowed: false,
-            reason:
-              '実データの内容解析は GOAL 03 まで拒否します（testdata のみ自動解析可）',
-            code: 'REAL_DATA_ANALYSIS_BLOCKED',
-          };
+        : gateContentAnalysis(path.dirname(abs));
       return {
         path: abs,
         contentAnalysisAllowed: gate.allowed === true,
+        needsConsent: gate.needsConsent === true,
         gateReason: gate.allowed ? null : gate.reason,
         gateCode: gate.code || null,
       };
     });
   }
 
-  const analysisWillRun =
-    (allTestdata && classifiedRoots.length > 0) ||
-    (fileGates.length > 0 && fileGates.every((f) => f.contentAnalysisAllowed));
+  const hasReal = selectionHasNonTestdata({ folders, files, reference });
+  const wantContent = opts.allowContentAnalysis === true;
+
+  let consent = null;
+  if (wantContent || !hasReal) {
+    consent = issueConsent({
+      modeId,
+      folders,
+      files,
+      reference,
+      allowContentAnalysis: hasReal ? wantContent : true,
+    });
+  }
+
+  const analysisWillRun = hasReal
+    ? Boolean(consent?.allowContentAnalysis && consent?.consentId)
+    : classifiedRoots.length + fileGates.length > 0
+      ? (classifiedRoots.length === 0 ||
+          classifiedRoots.every((r) => r.kind === 'testdata')) &&
+        (fileGates.length === 0 ||
+          fileGates.every((f) => pathUnderTestdata(f.path)))
+      : false;
+
+  // Testdata without explicit consent object still runs content
+  const testdataAnalysis =
+    !hasReal &&
+    ((classifiedRoots.length > 0 &&
+      classifiedRoots.every((r) => r.kind === 'testdata')) ||
+      (fileGates.length > 0 &&
+        fileGates.every((f) => pathUnderTestdata(f.path))));
+
+  const willRun = testdataAnalysis || analysisWillRun;
 
   const mode = getMode(modeId);
+  let confirmMessage;
+  if (testdataAnalysis) {
+    confirmMessage =
+      'テスト用データだけを調べます。中身の照合も行います。次へ進んでよろしいですか？';
+  } else if (willRun) {
+    confirmMessage =
+      '選んだ場所の中身を調べます（このセッションだけの同意）。オンライン専用ファイルは読みません。続けますか？';
+  } else if (hasReal) {
+    confirmMessage =
+      '選んだ場所は実データです。同意なしでは名前や大きさの一覧だけです。中身を調べるには下の同意が必要です。';
+  } else {
+    confirmMessage = 'この内容で進んでよろしいですか？';
+  }
+
   return {
     ok: true,
     mode,
     selection: validated.selection,
     classifiedRoots,
     fileGates,
-    analysisWillRun,
-    anyRealBlocked,
-    confirmMessage: analysisWillRun
-      ? 'テスト用データだけを調べます。次へ進んでよろしいですか？'
-      : '選んだ場所は実データのため、今は一覧（名前や大きさ）だけです。中身のくわしい調べはまだできません。続けますか？',
+    hasRealData: hasReal,
+    needsContentConsent: hasReal,
+    allowContentAnalysis: willRun,
+    analysisWillRun: willRun,
+    anyRealBlocked: hasReal && !willRun,
+    consentId: consent?.consentId || null,
+    consentMessage: consent?.message || null,
+    confirmMessage,
     easyLabels: {
       mode: mode.label,
       folders: folders.map((f) => path.basename(f) || f),
@@ -99,8 +151,24 @@ export function buildScopeConfirm(modeId, selection) {
 }
 
 /**
- * Resolve primary scan root for a confirmed scope (metadata scan).
- * Content steps remain gated.
+ * Rebuild confirm on the server from raw selection (distrust client payload).
+ */
+export function rebuildConfirmFromClient(body) {
+  return buildScopeConfirm(body?.modeId, {
+    folders: body?.folders || body?.confirm?.selection?.folders || [],
+    files: body?.files || body?.confirm?.selection?.files || [],
+    reference:
+      body?.reference || body?.confirm?.selection?.reference || null,
+  }, {
+    allowContentAnalysis:
+      body?.allowContentAnalysis === true ||
+      body?.confirm?.allowContentAnalysis === true,
+  });
+}
+
+/**
+ * Resolve primary scan plan for a confirmed scope.
+ * Content steps remain gated by consent + path policy.
  */
 export function resolveScanPlan(confirm) {
   if (!confirm?.ok) throw new Error('範囲確認が取れていません');
@@ -109,13 +177,13 @@ export function resolveScanPlan(confirm) {
   const files = confirm.selection.files || [];
 
   if (mode.id === 'C') {
-    // Scan parent of files if under testdata; else refuse content, metadata of parents
-    const parents = [...new Set(files.map((f) => path.dirname(f)))];
     return {
       modeId: mode.id,
-      roots: parents,
+      roots: [],
       files,
-      contentAllowed: confirm.analysisWillRun,
+      fileOnly: true,
+      contentAllowed: confirm.analysisWillRun === true,
+      consentId: confirm.consentId || null,
     };
   }
 
@@ -124,7 +192,9 @@ export function resolveScanPlan(confirm) {
     roots: folders,
     files: files,
     reference: confirm.selection.reference || null,
-    contentAllowed: confirm.analysisWillRun,
+    fileOnly: false,
+    contentAllowed: confirm.analysisWillRun === true,
+    consentId: confirm.consentId || null,
   };
 }
 

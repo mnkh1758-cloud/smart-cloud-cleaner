@@ -38,9 +38,9 @@ import { resolveThumbPath } from '../src/thumbs/serve.js';
 import { blockDestructiveAction } from '../src/safety/forbiddenActions.js';
 import { getDb, closeDb } from '../src/db.js';
 
-test('G02-A: 製品名 / GOAL-02 / 重大安全', () => {
+test('G02-A: 製品名 / 重大安全（工程タグは後続更新可）', () => {
   assert.equal(config.appName, 'Smart Cleaner');
-  assert.equal(config.phase, 'GOAL-02');
+  assert.match(String(config.phase), /^GOAL-0[123]$/);
   assert.match(config.productTagline, /かんたん/);
   const probe = runCriticalSafetyProbes();
   assert.equal(probe.allPass, true, JSON.stringify(probe.results, null, 2));
@@ -136,13 +136,19 @@ test('G02-A: confidence 分離・類似は確定削減に含めない・二重�
   assert.equal(summary.pixel_exact.reclaimableBytes, 0);
   assert.equal(confirmedSavingsBytes(summary), 100);
   assert.equal(summary.similarNotConfirmedBytes, 50);
-  assert.ok(summary.confirmedSavingsBytes !== summary.similar.reclaimableBytes + summary.sha_exact.reclaimableBytes || true);
+  // Confirmed savings must exclude similar bucket
+  assert.equal(summary.confirmedSavingsBytes, 100);
+  assert.notEqual(
+    summary.confirmedSavingsBytes,
+    summary.sha_exact.reclaimableBytes + summary.similar.reclaimableBytes,
+  );
 });
 
-test('G02-A/C: 実データ内容解析ゲート', () => {
+test('G02-A/C: 実データ内容解析ゲート（同意なしは拒否）', () => {
   const gate = gateContentAnalysis(config.oneDriveRoot);
   assert.equal(gate.allowed, false);
-  assert.equal(gate.code, 'REAL_DATA_ANALYSIS_BLOCKED');
+  assert.equal(gate.code, 'REAL_DATA_NEEDS_CONSENT');
+  assert.equal(gate.needsConsent, true);
   const td = gateContentAnalysis(config.testDataDir);
   assert.equal(td.allowed, true);
 });
