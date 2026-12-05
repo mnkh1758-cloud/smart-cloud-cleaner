@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { assertImageAnalysisAllowed } from '../safety/pathPolicy.js';
+import { withStableFileIdentity } from '../safety/fileIdentity.js';
 import { isSupportedImagePath } from '../image/analyze.js';
 import { getDb } from '../db.js';
 import { criticalSafetyAllowsAnalysis } from '../safety/analysisGate.js';
@@ -63,12 +64,24 @@ export async function buildThumbBufferByIds(scanRunId, fileId) {
 }
 
 async function encodeThumb(abs) {
-  const ext = path.extname(abs).toLowerCase();
-  if (ext === '.bmp') {
-    const { decodeImageBuffer } = await import('../image/decode.js');
-    const buf = fs.readFileSync(abs);
-    const { width, height, rgb } = await decodeImageBuffer(buf, abs);
-    return sharp(rgb, { raw: { width, height, channels: 3 } })
+  return withStableFileIdentity(abs, async (stablePath) => {
+    const ext = path.extname(stablePath).toLowerCase();
+    if (ext === '.bmp') {
+      const { decodeImageBuffer } = await import('../image/decode.js');
+      const buf = fs.readFileSync(stablePath);
+      const { width, height, rgb } = await decodeImageBuffer(buf, stablePath);
+      return sharp(rgb, { raw: { width, height, channels: 3 } })
+        .resize({
+          width: MAX_EDGE,
+          height: MAX_EDGE,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .png()
+        .toBuffer();
+    }
+    return sharp(stablePath, { failOn: 'error', limitInputPixels: 4096 * 4096 })
+      .rotate()
       .resize({
         width: MAX_EDGE,
         height: MAX_EDGE,
@@ -77,15 +90,5 @@ async function encodeThumb(abs) {
       })
       .png()
       .toBuffer();
-  }
-  return sharp(abs, { failOn: 'error', limitInputPixels: 4096 * 4096 })
-    .rotate()
-    .resize({
-      width: MAX_EDGE,
-      height: MAX_EDGE,
-      fit: 'inside',
-      withoutEnlargement: true,
-    })
-    .png()
-    .toBuffer();
+  });
 }

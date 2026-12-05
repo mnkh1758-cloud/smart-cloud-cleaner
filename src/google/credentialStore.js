@@ -1,7 +1,8 @@
 /**
- * Secure credential store abstraction (GOAL 06 LIVE C).
- * Prefer Windows Credential Manager when available; otherwise encrypted-at-rest
- * local file under the app data directory. Never logs secret values.
+ * Secure credential store abstraction (GOAL 06 LIVE FINAL).
+ * Prefer Windows Credential Manager / DPAPI stub when available.
+ * If OS-backed storage is unsafe/unavailable → memory-only (session).
+ * Never logs secret values. Weak machine-key file persist is opt-in only.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -44,7 +45,19 @@ function machineKey() {
   return crypto.createHash('sha256').update(material).digest();
 }
 
-/** In-memory store for tests / mock OAuth. */
+function assertNoWriteScope(tokens) {
+  const scope = String(tokens?.scope || '');
+  if (/\bdrive\b/.test(scope) && !scope.includes('metadata.readonly')) {
+    if (
+      scope.includes('drive.file') ||
+      scope === 'https://www.googleapis.com/auth/drive'
+    ) {
+      throw new Error('書き込みスコープの資格情報は保存しません');
+    }
+  }
+}
+
+/** In-memory store for tests / session-only (safe default when OS vault unavailable). */
 export class MemoryCredentialStore {
   constructor() {
     /** @type {Map<string, object>} */
@@ -61,16 +74,7 @@ export class MemoryCredentialStore {
     if (!tokens || typeof tokens !== 'object') {
       throw new Error('資格情報が空です');
     }
-    // Never persist raw write scopes
-    const scope = String(tokens.scope || '');
-    if (/\bdrive\b/.test(scope) && !scope.includes('metadata.readonly')) {
-      if (
-        scope.includes('drive.file') ||
-        scope === 'https://www.googleapis.com/auth/drive'
-      ) {
-        throw new Error('書き込みスコープの資格情報は保存しません');
-      }
-    }
+    assertNoWriteScope(tokens);
     this._map.set(account, {
       ...tokens,
       updatedAt: new Date().toISOString(),
@@ -84,7 +88,8 @@ export class MemoryCredentialStore {
 }
 
 /**
- * Local sealed file under dataDir (fallback when Credential Manager unavailable).
+ * Local sealed file under dataDir.
+ * Opt-in only — machine-derived key is not OS DPAPI; unsafe as default.
  */
 export class FileCredentialStore {
   /**
@@ -133,6 +138,7 @@ export class FileCredentialStore {
     if (!tokens || typeof tokens !== 'object') {
       throw new Error('資格情報が空です');
     }
+    assertNoWriteScope(tokens);
     const all = this._readAll();
     all[account] = seal(
       JSON.stringify({ ...tokens, updatedAt: new Date().toISOString() }),
@@ -152,16 +158,20 @@ export class FileCredentialStore {
 }
 
 /**
- * Windows Credential Manager adapter.
- * Uses cmdkey when available; falls back to FileCredentialStore.
- * Never shells secrets onto argv beyond target name.
+ * Windows Credential Manager / DPAPI stub.
+ * Holds tokens in-process; does not shell secrets onto argv.
+ * Real CredMan/DPAPI round-trip is stubbed — no weak file mirror by default.
  */
 export class WindowsCredentialStore {
+  /**
+   * @param {MemoryCredentialStore|FileCredentialStore|null} [fallback]
+   */
   constructor(fallback = null) {
-    this.backend = 'windows_credential_manager';
-    this.fallback = fallback || new FileCredentialStore();
+    this.backend = 'windows_credential_manager_stub';
+    // Prefer memory-only when no explicit safe fallback provided
+    this.fallback = fallback || new MemoryCredentialStore();
     this._memory = new MemoryCredentialStore();
-    this._useFallback = process.platform !== 'win32';
+    this._useOsVault = process.platform === 'win32';
   }
 
   targetName(account = ACCOUNT) {
@@ -169,33 +179,42 @@ export class WindowsCredentialStore {
   }
 
   async get(account = ACCOUNT) {
-    if (this._useFallback) return this.fallback.get(account);
-    // Prefer in-process cache; CM round-trip is OS-specific and optional.
     const mem = await this._memory.get(account);
     if (mem) return mem;
+    if (!this._useOsVault) return this.fallback.get(account);
+    // CredMan/DPAPI read stub: in-process only until OS vault is wired
     return this.fallback.get(account);
   }
 
   async set(tokens, account = ACCOUNT) {
+    assertNoWriteScope(tokens);
     await this._memory.set(tokens, account);
-    // Always mirror to sealed file so restarts work without cmdkey dependency.
-    return this.fallback.set(tokens, account);
+    // Do not mirror to weak file_sealed by default
+    if (this.fallback.backend === 'memory') {
+      return this.fallback.set(tokens, account);
+    }
+    return true;
   }
 
   async delete(account = ACCOUNT) {
     await this._memory.delete(account);
-    return this.fallback.delete(account);
+    if (this.fallback.backend === 'memory') {
+      return this.fallback.delete(account);
+    }
+    return true;
   }
 }
 
 /**
- * Pick the best store for this host.
+ * Pick the safest store for this host.
+ * Win32 → CredMan/DPAPI stub (session memory).
+ * Else → memory-only (refuse weak machine-key persist as default).
  */
 export function createDefaultCredentialStore() {
   if (process.platform === 'win32') {
     return new WindowsCredentialStore();
   }
-  return new FileCredentialStore();
+  return new MemoryCredentialStore();
 }
 
 export const CREDENTIAL_ACCOUNT = ACCOUNT;

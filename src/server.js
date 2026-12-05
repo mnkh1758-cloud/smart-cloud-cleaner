@@ -11,17 +11,20 @@ import {
 } from './db.js';
 import { OneDriveProvider } from './providers/OneDriveProvider.js';
 import { GoogleDriveProvider } from './providers/GoogleDriveProvider.js';
+import { defaultMockDriveFiles } from './providers/mockGoogleDriveApi.js';
 import {
-  MockGoogleDriveApi,
-  defaultMockDriveFiles,
-} from './providers/mockGoogleDriveApi.js';
-import { createMockConnectedDriveApi } from './google/driveMetadataApi.js';
+  createMockConnectedDriveApi,
+  DriveMetadataApi,
+  sanitizeDriveFolderId,
+  DRIVE_METADATA_READONLY_SCOPE,
+} from './google/driveMetadataApi.js';
 import { getSharedOAuthSession } from './google/desktopOAuth.js';
 import { crossCompare } from './compare/crossCompare.js';
 import {
   putSurvey,
   getSurvey,
   rejectClientHashPayload,
+  clientSurveysAllowedForTest,
 } from './compare/surveyStore.js';
 import { isScanning, runScan, runTestDataScan } from './scanner/runScan.js';
 import {
@@ -165,7 +168,7 @@ app.get('/api/google-drive/status', async (_req, res) => {
     connected: status.connected,
     status: status.status,
     labelJa: status.labelJa,
-    mock: status.mock !== false,
+    mock: status.mock === true,
     scope: status.scope,
     clientConfigured: status.clientConfigured,
     backend: status.backend,
@@ -174,20 +177,21 @@ app.get('/api/google-drive/status', async (_req, res) => {
       '無断でダウンロードしません',
       '削除・移行ボタンはありません',
       status.connected
-        ? '接続済み（メタデータのみ）'
-        : '未接続（モック OAuth で接続できます）',
+        ? status.mock
+          ? 'お試し接続中（モック・メタデータのみ）'
+          : '接続済み（メタデータのみ）'
+        : '未接続（接続する＝実接続／お試し＝モック）',
     ],
     realOrganizeEnabled: false,
   });
 });
 
-/** Begin desktop OAuth (PKCE + state). Mock by default — no GCP create. */
+/** Begin desktop OAuth (PKCE + state). Explicit mock flag — real is default. */
 app.post('/api/google-drive/oauth/begin', requireCsrf, (req, res) => {
   try {
     const oauth = getSharedOAuthSession();
-    const started = oauth.beginAuthorize({
-      mock: req.body?.mock !== false,
-    });
+    const useMock = req.body?.mock === true;
+    const started = oauth.beginAuthorize({ mock: useMock });
     res.json(started);
   } catch (err) {
     res.status(err.status || 400).json({
@@ -198,7 +202,7 @@ app.post('/api/google-drive/oauth/begin', requireCsrf, (req, res) => {
   }
 });
 
-/** Complete OAuth; rejects state mismatch. */
+/** Complete OAuth; rejects state mismatch. Never echoes tokens. */
 app.post('/api/google-drive/oauth/complete', requireCsrf, async (req, res) => {
   try {
     const oauth = getSharedOAuthSession();
@@ -216,8 +220,81 @@ app.post('/api/google-drive/oauth/complete', requireCsrf, async (req, res) => {
   }
 });
 
-/** Convenience mock connect (same as begin+complete with mock). */
+/**
+ * Loopback OAuth callback (real path). Completes PKCE exchange server-side.
+ * Tokens never appear in the HTML response or logs.
+ */
+app.get('/oauth/google/callback', async (req, res) => {
+  const q = req.query || {};
+  const errCode = q.error ? String(q.error) : null;
+  if (errCode) {
+    res.status(400).type('html').send(`<!doctype html><meta charset="utf-8">
+<title>接続できませんでした</title>
+<p>Googleドライブへの接続をキャンセルしたか、エラーです。</p>
+<p><a href="/">スマートクリーナーにもどる</a></p>`);
+    return;
+  }
+  try {
+    const oauth = getSharedOAuthSession();
+    await oauth.completeAuthorize({
+      state: q.state,
+      code: q.code,
+    });
+    res.status(200).type('html').send(`<!doctype html><meta charset="utf-8">
+<title>接続しました</title>
+<p>Googleドライブに接続しました（調べるだけ・内容はダウンロードしません）。</p>
+<p><a href="/">スマートクリーナーにもどる</a></p>`);
+  } catch (err) {
+    res.status(err.status || 400).type('html').send(`<!doctype html><meta charset="utf-8">
+<title>接続できませんでした</title>
+<p>接続に失敗しました。もう一度お試しください。</p>
+<p class="soft">${String(err.code || '')}</p>
+<p><a href="/">スマートクリーナーにもどる</a></p>`);
+  }
+});
+
+/**
+ * Real connect begin. Shows setup when clientId missing — never invents GCP.
+ * Returns authUrl for the browser when configured.
+ */
 app.post('/api/google-drive/connect', requireCsrf, async (req, res) => {
+  try {
+    const oauth = getSharedOAuthSession();
+    const started = oauth.beginAuthorize({ mock: false });
+    if (started.needsClientSetup || !started.authUrl) {
+      return res.json({
+        ok: true,
+        connected: false,
+        status: 'needs_client_setup',
+        labelJa: '接続の準備が必要です',
+        mock: false,
+        needsClientSetup: true,
+        clientConfigured: started.clientConfigured,
+        authUrl: null,
+        message:
+          '実接続にはクライアント設定が必要です。お試し接続なら今すぐ使えます。GCP プロジェクトはこちらでは作成しません。',
+        realOrganizeEnabled: false,
+      });
+    }
+    res.json({
+      ok: true,
+      ...started,
+      status: 'authorizing',
+      labelJa: 'ブラウザで許可してください',
+      message: 'ブラウザで許可すると、このアプリにもどります。',
+      realOrganizeEnabled: false,
+    });
+  } catch (err) {
+    res.status(err.status || 400).json({
+      ok: false,
+      error: String(err.message || err),
+      code: err.code || null,
+    });
+  }
+});
+
+/** お試し = mock connect (labeled). Never hits Google network. */
+app.post('/api/google-drive/connect-trial', requireCsrf, async (_req, res) => {
   try {
     const oauth = getSharedOAuthSession();
     const started = oauth.beginAuthorize({ mock: true });
@@ -227,7 +304,11 @@ app.post('/api/google-drive/connect', requireCsrf, async (req, res) => {
     });
     res.json({
       ...done,
-      message: 'モック接続しました（実 GCP なし）。調べるだけです。',
+      labelJa: '接続済み（お試し）',
+      mock: true,
+      message:
+        'お試し接続しました（モック）。実アカウントにはつながっていません。調べるだけです。',
+      realOrganizeEnabled: false,
     });
   } catch (err) {
     res.status(err.status || 400).json({
@@ -249,58 +330,211 @@ app.post('/api/google-drive/disconnect', requireCsrf, async (_req, res) => {
 });
 
 /**
+ * Build a Drive survey from the correct API for the current auth mode.
+ * Real auth → DriveMetadataApi (never silent mock fallback).
+ * Mock auth → mock catalog only.
+ */
+async function buildGoogleDriveSurvey(options = {}) {
+  const oauth = getSharedOAuthSession();
+  const status = await oauth.getStatus();
+  if (!status.connected) {
+    return {
+      ok: true,
+      status: 'unconnected',
+      labelJa: '未接続',
+      surveyId: null,
+      message: '先に接続してください',
+    };
+  }
+
+  // Folder-scoped by default (root). Never broad unscoped crawl on real auth.
+  const folderId =
+    sanitizeDriveFolderId(options.folderId) ||
+    (status.mock === true ? null : 'root');
+  const pageSize = Number(options.pageSize) || 50;
+  const maxEntries = Number(options.maxEntries) || 5000;
+  let api;
+  if (status.mock === true) {
+    api = createMockConnectedDriveApi({
+      pageSize,
+      files: Array.isArray(options.mockFiles)
+        ? options.mockFiles
+        : defaultMockDriveFiles(),
+    });
+  } else {
+    // Real path — refuse to invent mock data if token missing mid-flight
+    const token = await oauth.getAccessToken();
+    if (!token) {
+      const err = new Error(
+        '実接続なのにトークンがありません（モックへは切り替えません）',
+      );
+      err.code = 'REAL_AUTH_TOKEN_MISSING';
+      err.status = 401;
+      throw err;
+    }
+    api = new DriveMetadataApi({
+      mock: false,
+      scope: status.scope || DRIVE_METADATA_READONLY_SCOPE,
+      getAccessToken: () => oauth.getAccessToken(),
+    });
+  }
+
+  const gdrive = new GoogleDriveProvider(api);
+  const files = [];
+  const summary = await gdrive.enumerateMetadata(
+    { maxEntries, pageSize, folderId },
+    (e) => {
+      if (!e.isDir) files.push(e);
+    },
+  );
+  const surveyId = putSurvey(
+    {
+      provider: 'google_drive',
+      complete: summary.complete === true,
+      files,
+      mock: status.mock === true,
+      scope: status.scope || DRIVE_METADATA_READONLY_SCOPE,
+      folderId: folderId || null,
+    },
+    {
+      source: options.source || 'google_drive_survey',
+      account: status.mock ? 'trial' : 'google',
+      storage: 'google_drive',
+      mock: status.mock === true,
+      scope: status.scope || DRIVE_METADATA_READONLY_SCOPE,
+      folderId: folderId || null,
+    },
+  );
+  return {
+    ok: true,
+    status: 'surveyed',
+    labelJa: summary.complete ? '調査完了' : '調査中…',
+    surveyId,
+    complete: summary.complete === true,
+    fileCount: files.length,
+    folderId: folderId || null,
+    mock: status.mock === true,
+    nativeDocCount: summary.nativeDocCount,
+    shortcutCount: summary.shortcutCount,
+    checksumAbsentCount: summary.checksumAbsentCount,
+    message: status.mock
+      ? 'お試し調査（モック）です。内容はダウンロードしていません。'
+      : 'メタデータのみ取得しました。内容はダウンロードしていません。',
+    realOrganizeEnabled: false,
+  };
+}
+
+/**
  * Enumerate Drive metadata into a server-side survey (no content download).
- * Returns surveyId for session-based compare.
+ * Real auth never silently falls back to mock.
  */
 app.post('/api/google-drive/survey', requireCsrf, async (req, res) => {
   try {
-    const oauth = getSharedOAuthSession();
-    const status = await oauth.getStatus();
-    if (!status.connected) {
+    const result = await buildGoogleDriveSurvey({
+      folderId: req.body?.folderId,
+      pageSize: req.body?.pageSize,
+      maxEntries: req.body?.maxEntries,
+      mockFiles: req.body?.mockFiles,
+      source: 'google_drive_survey',
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 500).json({
+      ok: false,
+      error: String(err.message || err),
+      code: err.code || null,
+      labelJa: '未確認',
+    });
+  }
+});
+
+/**
+ * OneDrive (or local sync-folder) metadata survey → surveyStore for compare.
+ * Metadata only; never opens content. Scope = named root only (no expand).
+ */
+app.post('/api/onedrive/survey', requireCsrf, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const provider = new OneDriveProvider();
+    const detected = provider.detectRoot();
+    const root = body.rootPath
+      ? path.resolve(String(body.rootPath))
+      : detected.path;
+    if (!root || (!detected.exists && !body.rootPath)) {
+      const surveyId = putSurvey(
+        {
+          provider: 'onedrive',
+          complete: false,
+          files: [],
+          mock: false,
+        },
+        {
+          source: 'onedrive_survey_missing',
+          account: 'local',
+          storage: 'onedrive',
+          mock: false,
+          rootPath: root || null,
+        },
+      );
       return res.json({
         ok: true,
-        status: 'unconnected',
-        labelJa: '未接続',
-        surveyId: null,
-        message: '先に接続してください',
+        status: 'incomplete',
+        labelJa: 'ワンドライブが見つかりません',
+        surveyId,
+        complete: false,
+        fileCount: 0,
+        message: 'ワンドライブの場所が見つからないため、比較は未確認になります。',
       });
     }
 
-    // Mock OAuth → mock metadata. Real token path reuses DriveMetadataApi
-    // (still metadata.readonly; content download refused).
-    const api = createMockConnectedDriveApi({
-      pageSize: Number(req.body?.pageSize) || 50,
-      files: Array.isArray(req.body?.mockFiles)
-        ? req.body.mockFiles
-        : defaultMockDriveFiles(),
-    });
-    const gdrive = new GoogleDriveProvider(api);
+    // Bound enumeration — selection/root only, never whole disk.
     const files = [];
-    const summary = await gdrive.enumerateMetadata(
-      { maxEntries: Number(req.body?.maxEntries) || 5000 },
+    const summary = await provider.enumerateMetadata(
+      {
+        root,
+        maxEntries: Number(body.maxEntries) || 5000,
+        maxDepth: Number(body.maxDepth) || 8,
+      },
       (e) => {
-        if (!e.isDir) files.push(e);
+        if (!e.isDir) {
+          files.push({
+            id: e.path,
+            path: e.path,
+            name: e.name,
+            logicalSize: e.logicalSize,
+            locality: e.locality,
+            checksumAlgo: null,
+            checksum: null,
+            isDir: false,
+          });
+        }
       },
     );
     const surveyId = putSurvey(
       {
-        provider: 'google_drive',
-        complete: summary.complete === true,
+        provider: 'onedrive',
+        complete: summary.truncated !== true,
         files,
+        mock: false,
+        rootPath: root,
       },
-      { source: 'google_drive_survey' },
+      {
+        source: 'onedrive_survey',
+        account: 'local',
+        storage: 'onedrive',
+        mock: false,
+        rootPath: root,
+      },
     );
     res.json({
       ok: true,
       status: 'surveyed',
-      labelJa: summary.complete ? '調査完了' : '調査中…',
+      labelJa: summary.truncated ? '調査中…（上限）' : '調査完了',
       surveyId,
-      complete: summary.complete === true,
+      complete: summary.truncated !== true,
       fileCount: files.length,
-      nativeDocCount: summary.nativeDocCount,
-      shortcutCount: summary.shortcutCount,
-      checksumAbsentCount: summary.checksumAbsentCount,
-      message: 'メタデータのみ取得しました。内容はダウンロードしていません。',
+      rootPath: root,
+      message: 'ワンドライブの一覧だけ調べました。中身は開いていません。',
       realOrganizeEnabled: false,
     });
   } catch (err) {
@@ -315,8 +549,8 @@ app.post('/api/google-drive/survey', requireCsrf, async (req, res) => {
 
 /**
  * Session-based cross-compare. Rejects client-supplied hash payloads.
- * Uses leftSurveyId / rightSurveyId from server store; may auto-build
- * a mock Drive survey when connected + mockConnected.
+ * Uses leftSurveyId / rightSurveyId from server store.
+ * Real Drive auth never silently falls back to mock catalog.
  */
 app.post('/api/compare/cross', requireCsrf, async (req, res) => {
   try {
@@ -347,8 +581,11 @@ app.post('/api/compare/cross', requireCsrf, async (req, res) => {
       }
     }
 
-    // Test-only escape hatch (explicit flag) after rejectClientHashPayload
-    if (body.allowClientSurveysForTest === true) {
+    // Test-only escape hatch — disabled outside tests / explicit env
+    if (
+      body.allowClientSurveysForTest === true &&
+      clientSurveysAllowedForTest()
+    ) {
       if (!left && body.left) left = body.left;
       if (!right && body.right) right = body.right;
     }
@@ -357,9 +594,7 @@ app.post('/api/compare/cross', requireCsrf, async (req, res) => {
     const status = await oauth.getStatus();
 
     if (!right) {
-      const wantMock =
-        body.mockConnected === true || status.connected === true;
-      if (!wantMock && !status.connected) {
+      if (!status.connected) {
         return res.json({
           ok: true,
           status: 'unconnected',
@@ -372,43 +607,93 @@ app.post('/api/compare/cross', requireCsrf, async (req, res) => {
           deleteMigrateEnabled: false,
         });
       }
-      const api = new MockGoogleDriveApi({
-        connected: true,
-        pageSize: Number(body.pageSize) || 50,
-        files: defaultMockDriveFiles(),
+      const built = await buildGoogleDriveSurvey({
+        folderId: body.folderId,
+        pageSize: body.pageSize,
+        maxEntries: body.maxEntries,
+        source: 'compare_auto_right',
       });
-      const gdrive = new GoogleDriveProvider(api);
-      const files = [];
-      const summary = await gdrive.enumerateMetadata(
-        { maxEntries: body.maxEntries || 5000 },
-        (e) => {
-          if (!e.isDir) files.push(e);
-        },
-      );
-      const surveyId = putSurvey(
-        {
-          provider: 'google_drive',
-          complete: summary.complete === true,
-          files,
-        },
-        { source: 'compare_auto_right' },
-      );
-      right = getSurvey(surveyId);
-      right.surveyId = surveyId;
+      if (!built.surveyId) {
+        return res.json({
+          ok: true,
+          status: built.status || 'unconnected',
+          labelJa: built.labelJa || '未接続',
+          mock: status.mock === true,
+          message: built.message,
+          compare: null,
+          realOrganizeEnabled: false,
+          deleteMigrateEnabled: false,
+        });
+      }
+      right = getSurvey(built.surveyId);
+      right.surveyId = built.surveyId;
     }
 
     if (!left) {
-      // OneDrive sync-folder survey not supplied → incomplete → 未確認
-      const leftId = putSurvey(
-        {
-          provider: body.leftProvider || 'onedrive',
-          complete: false,
-          files: [],
-        },
-        { source: 'compare_auto_left_incomplete' },
-      );
-      left = getSurvey(leftId);
-      left.surveyId = leftId;
+      // Prefer prior OneDrive survey id from body; else build scoped OD survey
+      if (body.buildOneDriveSurvey === true) {
+        const od = new OneDriveProvider();
+        const detected = od.detectRoot();
+        if (detected.exists) {
+          const files = [];
+          const summary = await od.enumerateMetadata(
+            {
+              root: detected.path,
+              maxEntries: Number(body.maxEntries) || 5000,
+              maxDepth: Number(body.maxDepth) || 6,
+            },
+            (e) => {
+              if (!e.isDir) {
+                files.push({
+                  id: e.path,
+                  path: e.path,
+                  name: e.name,
+                  logicalSize: e.logicalSize,
+                  locality: e.locality,
+                  checksumAlgo: null,
+                  checksum: null,
+                });
+              }
+            },
+          );
+          const leftId = putSurvey(
+            {
+              provider: 'onedrive',
+              complete: summary.truncated !== true,
+              files,
+              mock: false,
+              rootPath: detected.path,
+            },
+            {
+              source: 'compare_auto_left_onedrive',
+              account: 'local',
+              storage: 'onedrive',
+              mock: false,
+              rootPath: detected.path,
+            },
+          );
+          left = getSurvey(leftId);
+          left.surveyId = leftId;
+        }
+      }
+      if (!left) {
+        const leftId = putSurvey(
+          {
+            provider: body.leftProvider || 'onedrive',
+            complete: false,
+            files: [],
+            mock: false,
+          },
+          {
+            source: 'compare_auto_left_incomplete',
+            account: 'local',
+            storage: body.leftProvider || 'onedrive',
+            mock: false,
+          },
+        );
+        left = getSurvey(leftId);
+        left.surveyId = leftId;
+      }
     }
 
     const compare = crossCompare(left, right);
@@ -418,10 +703,21 @@ app.post('/api/compare/cross', requireCsrf, async (req, res) => {
       labelJa: compare.bothSurveysComplete
         ? '比較結果（削除・移行なし）'
         : '調査中…（未確認あり）',
-      mock: status.mock !== false,
+      mock: status.mock === true,
       message: '調べるだけです。無断でダウンロードしません。サーバー側調査のみ使用。',
       leftSurveyId: left.surveyId || left.id || null,
       rightSurveyId: right.surveyId || right.id || null,
+      leftMeta: {
+        storage: left.storage || left.provider,
+        mock: left.mock === true,
+        account: left.account || null,
+      },
+      rightMeta: {
+        storage: right.storage || right.provider,
+        mock: right.mock === true,
+        account: right.account || null,
+        scope: right.scope || null,
+      },
       compare,
       realOrganizeEnabled: false,
       deleteMigrateEnabled: false,
