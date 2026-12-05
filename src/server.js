@@ -99,6 +99,8 @@ app.get('/api/health', (_req, res) => {
     tagline: config.productTagline,
     phase: config.phase,
     bind: `${config.host}:${config.port}`,
+    realOrganizeEnabled: false,
+    installMode: process.env.SCC_INSTALL_MODE === '1',
   });
 });
 
@@ -293,11 +295,18 @@ app.post('/api/organize/plan', requireCsrf, async (req, res) => {
   }
 });
 
-app.post('/api/organize/quarantine', requireCsrf, (req, res) => {
+app.post('/api/organize/quarantine', requireCsrf, async (req, res) => {
   try {
+    // Real organize remains disabled; testdata quarantine only (GOAL 05).
+    if (config.realOrganizeEnabled) {
+      return res.status(403).json({
+        error: '実データ整理は無効です',
+        code: 'REAL_ORGANIZE_DISABLED',
+      });
+    }
     const planId = req.body?.planId;
     if (!planId) return res.status(400).json({ error: 'planId が必要です' });
-    const result = executeQuarantine(planId);
+    const result = await executeQuarantine(planId);
     if (!result.ok) return res.status(result.status || 400).json(result);
     res.json(result);
   } catch (err) {
@@ -570,7 +579,14 @@ app.post('/api/duplicates/image', requireCsrf, async (req, res) => {
   }
 });
 
+/** Dev/testdata engine — disabled in packaged install (strip personal/dev APIs). */
 app.post('/api/engine/run', requireCsrf, async (req, res) => {
+  if (process.env.SCC_INSTALL_MODE === '1') {
+    return res.status(403).json({
+      error: 'インストール版では開発用エンジン API は無効です',
+      code: 'DEV_API_STRIPPED',
+    });
+  }
   if (isScanning() || getJobState().running) {
     return res.status(409).json({ error: 'スキャン実行中です' });
   }

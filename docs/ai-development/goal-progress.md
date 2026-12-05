@@ -1,6 +1,7 @@
-# Goal progress
+# Goal 進捗
 
-- GOAL 02: 完了（`9236f1e`）
-- GOAL 03: 完了（`78cf130`）
-- GOAL 04: G04-A〜G 実施中 → 完了報告へ
-- GOAL 05: 未着手（承認待ち）
+| Goal | 状態 |
+|------|------|
+| SCC-00〜02 / GOAL 01〜04 | 完了 |
+| **GOAL 05** | **完了（最小 zip パッケージ。Setup.exe / 同梱 Node は NOT RUN）** |
+| GOAL 06 / 実整理 | 未着手・承認待ち |

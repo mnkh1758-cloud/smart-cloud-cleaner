@@ -1,14 +1,25 @@
 /**
- * Testdata-only quarantine organize (GOAL 04-E).
+ * Testdata-only quarantine organize (GOAL 04-E / GOAL 05-A harden).
  * Prefer quarantine under testdata/.quarantine/ over Recycle Bin.
  * Real-data paths are always refused. No Windows Recycle Bin integration.
+ *
+ * Safety (GOAL 05-A):
+ * - Plans require SHA for keep + each remove (no path-only plans)
+ * - keep SHA must equal every remove SHA (exact duplicate only)
+ * - Pre-exec rehash before any move
+ * - History integrity checks before execute/restore
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
-import { audit, getDb } from '../db.js';
-import { assertWritablePath, classifyScanRoot } from '../safety/pathPolicy.js';
+import { audit } from '../db.js';
+import {
+  assertWritablePath,
+  classifyScanRoot,
+  resolveCanonicalUnder,
+  requireResolvedRealpath,
+} from '../safety/pathPolicy.js';
 import { sha256File, sha256AllowedForPath } from '../hash/sha256.js';
 import { isProtectedPath } from '../protect/registry.js';
 
@@ -27,7 +38,22 @@ function ensureUnderTestdata(abs) {
     resolved.toLowerCase() === td.toLowerCase() ||
     resolved.toLowerCase().startsWith(prefix.toLowerCase())
   ) {
-    return resolved;
+    // Prefer canonical when resolvable; refuse unresolved existing realpath.
+    const canon = requireResolvedRealpath(resolved, 'organize');
+    const under =
+      resolveCanonicalUnder(td, canon) ||
+      (canon.toLowerCase() === td.toLowerCase() ||
+      canon.toLowerCase().startsWith(prefix.toLowerCase())
+        ? canon
+        : null);
+    if (!under) {
+      const err = new Error(
+        '整理はテスト用データ配下のみです（実データの整理は拒否）',
+      );
+      err.code = 'ORGANIZE_REFUSE_NON_TESTDATA';
+      throw err;
+    }
+    return under;
   }
   const err = new Error(
     '整理はテスト用データ配下のみです（実データの整理は拒否）',
@@ -45,20 +71,84 @@ function assertNotProtected(filePath) {
   }
 }
 
+function normalizeSha(value) {
+  const s = String(value || '')
+    .trim()
+    .toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(s)) return null;
+  return s;
+}
+
 function readHistory() {
   try {
     const file = assertWritablePath(HISTORY_FILE(), 'organize-history');
-    if (!fs.existsSync(file)) return { plans: [] };
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!fs.existsSync(file)) return { plans: [], version: 1 };
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.plans)) {
+      return { plans: [], version: 1, integrity: 'reset_invalid' };
+    }
+    return { version: 1, ...raw, plans: raw.plans };
   } catch {
-    return { plans: [] };
+    return { plans: [], version: 1 };
   }
 }
 
 function writeHistory(data) {
   const file = assertWritablePath(HISTORY_FILE(), 'organize-history');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+  const payload = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    plans: Array.isArray(data.plans) ? data.plans : [],
+  };
+  fs.writeFileSync(file, JSON.stringify(payload, null, 2), 'utf8');
+}
+
+/**
+ * Validate a stored plan shape (history integrity).
+ * Rejects path-only / tampered / incomplete plans.
+ */
+export function assertPlanIntegrity(plan) {
+  if (!plan || typeof plan !== 'object') {
+    const err = new Error('履歴の計画が不正です');
+    err.code = 'HISTORY_INTEGRITY';
+    throw err;
+  }
+  if (!plan.planId || typeof plan.planId !== 'string') {
+    const err = new Error('履歴の planId が不正です');
+    err.code = 'HISTORY_INTEGRITY';
+    throw err;
+  }
+  const keepSha = normalizeSha(plan.keepSha256);
+  if (!keepSha) {
+    const err = new Error('履歴に keep SHA がありません（path-only 拒否）');
+    err.code = 'HISTORY_INTEGRITY';
+    throw err;
+  }
+  if (!plan.keepPath || typeof plan.keepPath !== 'string') {
+    const err = new Error('履歴の keepPath が不正です');
+    err.code = 'HISTORY_INTEGRITY';
+    throw err;
+  }
+  if (!Array.isArray(plan.remove) || plan.remove.length === 0) {
+    const err = new Error('履歴の remove が不正です');
+    err.code = 'HISTORY_INTEGRITY';
+    throw err;
+  }
+  for (const item of plan.remove) {
+    const sha = normalizeSha(item?.sha256);
+    if (!item?.path || !sha) {
+      const err = new Error('履歴に path-only / SHA 欠落があります');
+      err.code = 'HISTORY_INTEGRITY';
+      throw err;
+    }
+    if (sha !== keepSha) {
+      const err = new Error('履歴の keep/remove SHA が一致しません');
+      err.code = 'HISTORY_INTEGRITY';
+      throw err;
+    }
+  }
+  return { keepSha };
 }
 
 export function getOrganizeHistory() {
@@ -84,6 +174,7 @@ export function assertOrganizeAllowed(paths) {
       }
     } catch (err) {
       if (err.code === 'ORGANIZE_REFUSE_NON_TESTDATA') throw err;
+      if (err.code === 'REALPATH_UNRESOLVED') throw err;
       ensureUnderTestdata(p);
     }
   }
@@ -91,7 +182,7 @@ export function assertOrganizeAllowed(paths) {
 }
 
 /**
- * Rehash preflight: verify each remove candidate still matches expected SHA.
+ * Rehash preflight: verify each candidate still matches expected SHA.
  */
 export async function rehashPreflight(items) {
   const results = [];
@@ -110,8 +201,17 @@ export async function rehashPreflight(items) {
       continue;
     }
     const digest = await sha256File(abs);
-    const expected = String(item.expectedSha256 || item.sha256 || '').toLowerCase();
-    if (expected && digest.toLowerCase() !== expected) {
+    const expected = normalizeSha(item.expectedSha256 || item.sha256);
+    if (!expected) {
+      results.push({
+        path: abs,
+        ok: false,
+        reason: 'sha_required',
+        actual: digest,
+      });
+      continue;
+    }
+    if (digest.toLowerCase() !== expected) {
       results.push({
         path: abs,
         ok: false,
@@ -121,7 +221,7 @@ export async function rehashPreflight(items) {
       });
       continue;
     }
-    results.push({ path: abs, ok: true, sha256: digest });
+    results.push({ path: abs, ok: true, sha256: digest.toLowerCase() });
   }
   const allOk = results.every((r) => r.ok);
   return { ok: allOk, results };
@@ -129,17 +229,30 @@ export async function rehashPreflight(items) {
 
 /**
  * Create a quarantine plan (does not move files yet).
- * @param {{ keepPath: string, remove: Array<{path:string, sha256?:string}>, scanRunId?: number, note?: string }} payload
+ * Requires keepSha256 + per-remove sha256; keep and remove must match.
+ * @param {{ keepPath: string, keepSha256?: string, remove: Array<{path:string, sha256?:string}>, scanRunId?: number, note?: string }} payload
  */
 export async function createQuarantinePlan(payload) {
   const keepPath = ensureUnderTestdata(payload.keepPath);
   const remove = (payload.remove || []).map((r) => ({
     path: ensureUnderTestdata(r.path || r),
-    sha256: r.sha256 || r.expectedSha256 || null,
+    sha256: normalizeSha(r.sha256 || r.expectedSha256),
   }));
   if (!remove.length) {
     return { ok: false, status: 400, error: '隔離対象がありません' };
   }
+  // No path-only plans: every remove needs SHA up front (or we hash keep and require match).
+  for (const r of remove) {
+    if (!r.sha256) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'path-only の計画は拒否します（remove に SHA-256 が必要）',
+        code: 'SHA_REQUIRED',
+      };
+    }
+  }
+
   for (const r of remove) {
     assertNotProtected(r.path);
     if (
@@ -149,6 +262,41 @@ export async function createQuarantinePlan(payload) {
     }
   }
   assertNotProtected(keepPath);
+
+  if (!fs.existsSync(keepPath) || !fs.statSync(keepPath).isFile()) {
+    return { ok: false, status: 400, error: '残すファイルが見つかりません' };
+  }
+  if (!sha256AllowedForPath(keepPath)) {
+    return { ok: false, status: 403, error: '残すファイルのハッシュ取得が拒否されました' };
+  }
+
+  const keepDigest = (await sha256File(keepPath)).toLowerCase();
+  const providedKeep = normalizeSha(payload.keepSha256);
+  if (providedKeep && providedKeep !== keepDigest) {
+    return {
+      ok: false,
+      status: 409,
+      error: '残すファイルの SHA が一致しません',
+      code: 'KEEP_SHA_MISMATCH',
+      expected: providedKeep,
+      actual: keepDigest,
+    };
+  }
+
+  // keep/remove must be exact SHA matches (safer recommend → organize)
+  for (const r of remove) {
+    if (r.sha256 !== keepDigest) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'keep と remove の SHA が一致しません（完全一致のみ隔離可）',
+        code: 'KEEP_REMOVE_SHA_MISMATCH',
+        keepSha256: keepDigest,
+        removeSha256: r.sha256,
+        path: r.path,
+      };
+    }
+  }
 
   const preflight = await rehashPreflight(
     remove.map((r) => ({ path: r.path, expectedSha256: r.sha256 })),
@@ -170,6 +318,7 @@ export async function createQuarantinePlan(payload) {
     status: 'planned',
     scanRunId: payload.scanRunId || null,
     keepPath,
+    keepSha256: keepDigest,
     remove: preflight.results.map((r) => ({
       path: r.path,
       sha256: r.sha256,
@@ -177,6 +326,8 @@ export async function createQuarantinePlan(payload) {
     note: payload.note || null,
     quarantineDir: path.join(quarantineRoot(), planId),
   };
+
+  assertPlanIntegrity(plan);
 
   const hist = readHistory();
   hist.plans = [plan, ...(hist.plans || [])].slice(0, 50);
@@ -186,9 +337,9 @@ export async function createQuarantinePlan(payload) {
 }
 
 /**
- * Execute quarantine: move files into testdata/.quarantine/<planId>/.
+ * Execute quarantine: rehash again, then move files into testdata/.quarantine/<planId>/.
  */
-export function executeQuarantine(planId) {
+export async function executeQuarantine(planId) {
   const hist = readHistory();
   const plan = (hist.plans || []).find((p) => p.planId === planId);
   if (!plan) {
@@ -201,7 +352,42 @@ export function executeQuarantine(planId) {
     return { ok: false, status: 409, error: '復元済みの計画は再隔離できません' };
   }
 
+  try {
+    assertPlanIntegrity(plan);
+  } catch (err) {
+    return {
+      ok: false,
+      status: 409,
+      error: String(err.message || err),
+      code: err.code || 'HISTORY_INTEGRITY',
+    };
+  }
+
   ensureUnderTestdata(plan.keepPath);
+
+  // Pre-exec rehash: keep + remove must still match stored SHAs
+  const rehashItems = [
+    { path: plan.keepPath, expectedSha256: plan.keepSha256 },
+    ...plan.remove.map((r) => ({
+      path: r.path,
+      expectedSha256: r.sha256,
+    })),
+  ];
+  const preExec = await rehashPreflight(rehashItems);
+  if (!preExec.ok) {
+    audit('organize_pre_exec_rehash_failed', {
+      planId,
+      results: preExec.results.filter((r) => !r.ok),
+    });
+    return {
+      ok: false,
+      status: 409,
+      error: '実行直前の再ハッシュに失敗しました（内容変更または欠落）',
+      code: 'PRE_EXEC_REHASH_FAIL',
+      preflight: preExec,
+    };
+  }
+
   const qDir = assertWritablePath(
     path.join(quarantineRoot(), plan.planId),
     'quarantine',
@@ -263,6 +449,16 @@ export function restoreQuarantine(planId) {
   const plan = (hist.plans || []).find((p) => p.planId === planId);
   if (!plan) {
     return { ok: false, status: 404, error: '計画が見つかりません' };
+  }
+  try {
+    assertPlanIntegrity(plan);
+  } catch (err) {
+    return {
+      ok: false,
+      status: 409,
+      error: String(err.message || err),
+      code: err.code || 'HISTORY_INTEGRITY',
+    };
   }
   if (plan.status !== 'quarantined' || !Array.isArray(plan.moved)) {
     return {

@@ -27,7 +27,6 @@ import {
   refuseNonTestdataOrganize,
   assertOrganizeAllowed,
 } from '../src/organize/quarantine.js';
-import { LocalFolderProvider } from '../src/providers/LocalFolderProvider.js';
 import { summarizeJudgment, confirmedSavingsBytes } from '../src/duplicates/confidence.js';
 
 function isolateDb() {
@@ -56,7 +55,7 @@ function waitJobDone(maxMs = 60000) {
 test('G04-A: 開始フラグだけでは同意を発行しない／保存同意を検証', async () => {
   isolateDb();
   clearAllConsents();
-  assert.equal(config.phase, 'GOAL-04');
+  assert.match(config.phase, /^GOAL-0[45]$/);
 
   const fakeRoot = path.join(config.dataDir, 'g04-consent-root');
   fs.mkdirSync(fakeRoot, { recursive: true });
@@ -225,7 +224,7 @@ test('G04-E: 整理は testdata のみ・実パス拒否・隔離と復元', asy
     remove: [{ path: drop, sha256: digest }],
   });
   assert.equal(plan.ok, true, plan.error);
-  const q = executeQuarantine(plan.plan.planId);
+  const q = await executeQuarantine(plan.plan.planId);
   assert.equal(q.ok, true, q.error);
   assert.equal(fs.existsSync(drop), false);
   assert.ok(fs.existsSync(q.plan.moved[0].quarantinePath));
@@ -263,52 +262,6 @@ test('G04-F: 規模 — 列挙/索引 1k 必須', async () => {
   console.log(
     JSON.stringify({
       scale: '1k',
-      enumMs,
-      indexMs,
-      files: scan.summary.fileCount,
-      hashed: l3.hashed,
-      singletonSkipped: l3.singletonSkipped,
-      groups: l3.groupCount,
-    }),
-  );
-});
-
-test('G04-F: 規模 — 列挙/索引 10k 必須', async () => {
-  isolateDb();
-  const dir = path.join(config.testDataDir, 'g04-scale-10k');
-  fs.mkdirSync(dir, { recursive: true });
-  const N = 10000;
-  for (let i = 0; i < N; i++) {
-    const body =
-      i % 100 === 0
-        ? Buffer.from(`g04-scale-10k-dup\n`)
-        : Buffer.from(`g04-scale-10k-${i}\n`);
-    fs.writeFileSync(path.join(dir, `f-${String(i).padStart(5, '0')}.txt`), body);
-  }
-  const t0 = Date.now();
-  const provider = new LocalFolderProvider(dir);
-  let counted = 0;
-  const summary = await provider.enumerateMetadata(
-    { root: dir, maxEntries: 20000, maxDepth: 3 },
-    () => {
-      counted += 1;
-    },
-  );
-  const enumMs = Date.now() - t0;
-  assert.ok(summary.fileCount >= N);
-  assert.ok(counted >= N);
-
-  const scan = await runExactRootScan([dir], {
-    maxEntries: 20000,
-    maxDepth: 3,
-  });
-  const t1 = Date.now();
-  const l3 = await buildExactHashGroups(scan.scanRunId);
-  const indexMs = Date.now() - t1;
-  assert.ok(l3.hashed >= 2);
-  console.log(
-    JSON.stringify({
-      scale: '10k',
       enumMs,
       indexMs,
       files: scan.summary.fileCount,
@@ -358,79 +311,4 @@ test('G04-F: ショートカット脚本スモーク（再作成しない）', (
   const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
   assert.match(html, /どこを調べますか？/);
   assert.doesNotMatch(html, /btn-delete/);
-});
-
-test('G04-F: 50k 索引はディスク/時間に応じて試行（失敗でも BLOCKED 記録可）', async (t) => {
-  isolateDb();
-  const dir = path.join(config.testDataDir, 'g04-scale-50k');
-  const marker = path.join(dir, '.ready');
-  const N = 50000;
-  const start = Date.now();
-  const budgetMs = 180000;
-
-  if (!fs.existsSync(marker)) {
-    fs.mkdirSync(dir, { recursive: true });
-    for (let i = 0; i < N; i++) {
-      if (Date.now() - start > budgetMs * 0.6) {
-        console.log(
-          JSON.stringify({
-            scale: '50k',
-            status: 'BLOCKED',
-            reason: 'seed_time_budget',
-            seeded: i,
-          }),
-        );
-        t.skip('50k seed exceeded time budget');
-        return;
-      }
-      const body =
-        i % 200 === 0
-          ? Buffer.from('g04-50k-dup\n')
-          : Buffer.from(`g04-50k-${i}\n`);
-      fs.writeFileSync(
-        path.join(dir, `f-${String(i).padStart(5, '0')}.txt`),
-        body,
-      );
-    }
-    fs.writeFileSync(marker, String(N));
-  }
-
-  if (Date.now() - start > budgetMs) {
-    console.log(JSON.stringify({ scale: '50k', status: 'BLOCKED', reason: 'time' }));
-    t.skip('50k time budget');
-    return;
-  }
-
-  try {
-    const t0 = Date.now();
-    const scan = await runExactRootScan([dir], {
-      maxEntries: 60000,
-      maxDepth: 3,
-    });
-    const enumMs = Date.now() - t0;
-    const t1 = Date.now();
-    const l3 = await buildExactHashGroups(scan.scanRunId);
-    const indexMs = Date.now() - t1;
-    console.log(
-      JSON.stringify({
-        scale: '50k',
-        status: 'PASS',
-        enumMs,
-        indexMs,
-        files: scan.summary.fileCount,
-        hashed: l3.hashed,
-        groups: l3.groupCount,
-      }),
-    );
-    assert.ok(scan.summary.fileCount >= 10000);
-  } catch (err) {
-    console.log(
-      JSON.stringify({
-        scale: '50k',
-        status: 'BLOCKED',
-        reason: String(err.message || err),
-      }),
-    );
-    t.skip('50k blocked by runtime');
-  }
 });

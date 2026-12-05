@@ -1,7 +1,7 @@
 {
   "name": "smart-cloud-cleaner",
-  "version": "0.7.0",
-  "description": "Smart Cleaner — scale + testdata quarantine organize (GOAL-04)",
+  "version": "0.8.0",
+  "description": "Smart Cleaner — package + safety (GOAL-05)",
   "private": true,
   "type": "module",
   "main": "src/server.js",
@@ -12,7 +12,11 @@
     "icon": "node scripts/generate-icon.mjs",
     "launch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch.ps1",
     "shortcut": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-shortcut.ps1",
-    "test": "node --test --test-concurrency=1 test/scc01.test.js test/scc01r1-02.test.js test/g01.test.js test/g02.test.js test/g03.test.js test/g04.test.js"
+    "package": "node scripts/package-minimal.mjs",
+    "package:full": "node scripts/package-release.mjs",
+    "smoke:install": "powershell -NoProfile -ExecutionPolicy Bypass -File dist/release/smoke-install.ps1",
+    "test": "node --test --test-concurrency=1 test/scc01.test.js test/scc01r1-02.test.js test/g01.test.js test/g02.test.js test/g03.test.js test/g04.test.js test/g05.test.js",
+    "test:perf": "node --test --test-concurrency=1 test/g05-perf.test.js"
   },
   "engines": {
     "node": ">=22"

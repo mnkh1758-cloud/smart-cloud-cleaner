@@ -1,4 +1,4 @@
-# 安全ルール（GOAL-04 / Smart Cleaner）
+# 安全ルール（GOAL-05 / Smart Cleaner）
 
 ## 許可されていること
 
@@ -10,13 +10,17 @@
 - **セッション同意あり**の実ローカル／OneDrive 内容解析（重大安全 PASS 時のみ・選択範囲内・開始時は保存同意を検証）
 - **専用 `testdata/mock-web` のみ** HTML/CSS 参照抽出と保護登録
 - **testdata のみ**の隔離（`.quarantine`）と復元（ごみ箱は使わない）
+  - keep/remove は SHA 一致必須（path-only 計画拒否）
+  - 実行直前の再ハッシュ
+  - 履歴整合性チェック
 - 任意パスの**選択・確認・メタデータ一覧**
 - 保護対象パスの手動登録
-- 容量集計レポート（論理／オンディスク／保護／確定削減／類似未確定の分離）
-- SQLite への索引書き込み（作業フォルダ内のみ・`SCC_DB_PATH` も境界検査）
+- 容量集計レポート（論理／オンディスク／保護／確定削減／類似未確定の分離・SHA≠pixel）
+- SQLite への索引書き込み（作業フォルダ内、またはインストール時は `%LOCALAPPDATA%\SmartCleaner`）
 - `http://127.0.0.1:8787` のかんたん画面／詳細画面
-- ランチャーによる既存プロセス再利用・ポート競合時の退避
-- Desktop への `Smart Cleaner.lnk` 1 件作成（既存上書きなし・同期設定は変更しない）
+- ランチャーによる既存プロセス再利用・ポート競合時の退避・同梱 Node
+- Desktop への `Smart Cleaner.lnk` 1 件作成（既存上書きなし）
+- ポータブル同梱 Node + Setup.exe による per-user インストール（開発用 `SmartCloudCleaner` 上書き禁止）
 
 ## 禁止されていること
 
@@ -26,20 +30,24 @@
 - 個人・業務の実画像の無断解析（Agent が実フォルダを選ぶ試行を含む）
 - 実ホームページ／他プロジェクトの参照抽出・改変
 - 実データでの削除・移動・改名・上書き（`/api/delete` も常時拒否。整理は testdata 隔離のみ）
+- **実データ整理の有効化**（`realOrganizeEnabled = false` 固定。GOAL 06 承認まで）
 - Google API 呼び出し
 - かんたん UI からの整理実行（推奨表示のみ）
 - `0.0.0.0` や LAN IP への bind
 - 作業フォルダ外への書き込み／ジャンクション経由の脱出書き込み
+- 未解決 realpath（存在するパスで realpath 失敗）の黙認
 - Host/Origin が localhost 以外の API 利用
 - 有料・外部通信ライブラリの無断導入
 - 重大安全チェックリストの固定 `true`
 - 選択範囲外の列挙（testdata 全体への勝手な拡大、ファイルモードでの親列挙）
+- インストーラによる開発用 DB / `SmartCloudCleaner` 上書き
 
 ## パス境界
 
 - `realpath` / ジャンクション / リパースで許可ルート外へ出る参照は拒否
+- 存在するパスで realpath 未解決なら拒否（`REALPATH_UNRESOLVED`）
 - パストラバーサル（`..`）・NTFS 代替データストリームは拒否
-- 書き込み先: `data/` / `logs/` / `reports/` / `testdata/` のみ
+- 書き込み先: `data/` / `logs/` / `reports/` / `testdata/`（インストール時 data/logs/reports は `%LOCALAPPDATA%\SmartCleaner`）
 - `SCC_DB_PATH` も上記境界内であること
 - 実データ内容読取はアクティブ同意コンテキストの roots/files/reference 内のみ
 
@@ -49,6 +57,7 @@
 - 変更系: CSRF 必須 + Origin/Referer がローカル
 - 破壊操作 API は常に 403
 - `/api/job/start` はサーバ側で確認を再構築（クライアントフラグ不信）
+- インストール版では開発用 `/api/engine/run` を無効化
 
 ## 判定・容量
 
@@ -57,6 +66,7 @@
 - 保護を推奨より優先（保護メンバーは削減から除外）
 - レベル横断の二重計上防止
 - 類似グループはペアのみ（連鎖なし）
+- 推奨は SHA 完全一致＋ keep/remove SHA 明示のみ（path-only 不可）
 - アルファ付き／過大 EXIF は類似判定スキップ
 
 ## オンライン専用の扱い
@@ -71,4 +81,4 @@
 
 ## 監査
 
-スキャン開始・完了・L1/L3/L4・保護・レポート・破壊操作拒否・ジョブ開始/取消/完了・同意発行は `audit_log` に残す。
+スキャン開始・完了・L1/L3/L4・保護・レポート・破壊操作拒否・ジョブ開始/取消/完了・同意発行・整理計画/隔離/復元は `audit_log` に残す。

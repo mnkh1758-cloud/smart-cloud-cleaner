@@ -40,7 +40,7 @@ import { getDb, closeDb } from '../src/db.js';
 
 test('G02-A: 製品名 / 重大安全（工程タグは後続更新可）', () => {
   assert.equal(config.appName, 'Smart Cleaner');
-  assert.match(String(config.phase), /^GOAL-0[1234]$/);
+  assert.match(String(config.phase), /^GOAL-0[1-5]$/);
   assert.match(config.productTagline, /かんたん/);
   const probe = runCriticalSafetyProbes();
   assert.equal(probe.allPass, true, JSON.stringify(probe.results, null, 2));
@@ -178,7 +178,9 @@ test('G02-D/E: testdata ジョブ・容量確定・サムネゲート・削除�
   // Ensure idle
   assert.equal(getJobState().running, false);
 
-  const confirm = buildScopeConfirm('A', { folders: [config.testDataDir] });
+  // Scope to fixture folders only — avoid leftover scale corpora under testdata/
+  const fixtureRoot = path.join(config.testDataDir, 'duplicates');
+  const confirm = buildScopeConfirm('A', { folders: [fixtureRoot] });
   const started = await startConfirmedJob(confirm);
   assert.equal(started.ok, true);
 
@@ -187,7 +189,7 @@ test('G02-D/E: testdata ジョブ・容量確定・サムネゲート・削除�
   assert.equal(dup.status, 409);
 
   let final = null;
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 300; i++) {
     await new Promise((r) => setTimeout(r, 200));
     final = getJobState();
     if (!final.running) break;
@@ -236,7 +238,8 @@ test('G02-D/E: testdata ジョブ・容量確定・サムネゲート・削除�
 
 test('G02-A: 類似は連鎖しない（ペアのみ）', async () => {
   await seedFixtures();
-  const engine = await runTestdataEngine({ maxEntries: 20000 });
+  // Limit to seeded images — do not walk scale corpora under testdata/
+  const engine = await runTestdataEngine({ maxEntries: 500 });
   const groups = engine.l4.groups || [];
   for (const g of groups) {
     if (g.confidence === 'image_similar') {

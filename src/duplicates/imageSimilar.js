@@ -30,6 +30,35 @@ function indexKey(f) {
 }
 
 /**
+ * Modest index expansion (GOAL 05-B): same color bucket + aHash prefix
+ * and ±1 on the last prefix nibble so near-boundary hashes are not missed.
+ */
+function neighborIndexKeys(f) {
+  const color = f.colorBucket || '000';
+  const prefix = String(f.ahash || '')
+    .slice(0, AHASH_PREFIX_CHARS)
+    .toLowerCase();
+  if (prefix.length < AHASH_PREFIX_CHARS) {
+    return [`${color}|${prefix}`];
+  }
+  const keys = new Set([`${color}|${prefix}`]);
+  const last = parseInt(prefix.slice(-1), 16);
+  if (!Number.isNaN(last)) {
+    if (last > 0) {
+      keys.add(
+        `${color}|${prefix.slice(0, -1)}${(last - 1).toString(16)}`,
+      );
+    }
+    if (last < 15) {
+      keys.add(
+        `${color}|${prefix.slice(0, -1)}${(last + 1).toString(16)}`,
+      );
+    }
+  }
+  return [...keys];
+}
+
+/**
  * Analyze images, store fingerprints, build L4 groups (GOAL 04-B/C).
  * - Exact pixel SHA: Map bucket (no O(n²) pair decode)
  * - Similar: aHash + color bucket index with neighbor limit (no full O(n²))
@@ -213,15 +242,26 @@ export async function buildImageSimilarGroups(scanRunId, options = {}) {
       break;
     }
     if (f.skipSimilar || !f.ahash) continue;
-    const bucket = index.get(indexKey(f)) || [];
+    // Gather candidates from primary + adjacent prefix buckets (deduped).
+    const candMap = new Map();
+    for (const key of neighborIndexKeys(f)) {
+      for (const other of index.get(key) || []) {
+        if (other.id <= f.id) continue;
+        if (other.pixelSha256 === f.pixelSha256) continue;
+        if (other.skipSimilar || !other.ahash) continue;
+        if (!candMap.has(other.id)) candMap.set(other.id, other);
+      }
+    }
+    // Prefer nearer aHash neighbors before applying the limit.
+    const candidates = [...candMap.values()].sort(
+      (a, b) =>
+        hammingHex64(f.ahash, a.ahash) - hammingHex64(f.ahash, b.ahash),
+    );
     let compared = 0;
-    for (const other of bucket) {
-      if (other.id <= f.id) continue;
-      if (other.pixelSha256 === f.pixelSha256) continue;
-      if (other.skipSimilar) continue;
+    for (const other of candidates) {
       if (compared >= neighborLimit) {
-        uncomparedPairs += 1;
-        continue;
+        uncomparedPairs += candidates.length - compared;
+        break;
       }
       compared += 1;
       if (!dimsCompatible(f, other, dimTol)) continue;
@@ -330,6 +370,7 @@ export async function buildImageSimilarGroups(scanRunId, options = {}) {
       uncomparedPairs,
       noSimilarChaining: true,
       indexedSimilar: true,
+      adjacentPrefixProbe: true,
     };
     audit('l4_image_build', stats);
     return stats;

@@ -58,7 +58,7 @@ function seedStrictSelectionFixtures() {
 test('G03-A: 工程タグ / クライアントフラグ不信 / 同意なし実データ拒否', () => {
   isolateDb();
   clearAllConsents();
-  assert.equal(config.phase, 'GOAL-04');
+  assert.match(config.phase, /^GOAL-0[45]$/);
   // GOAL 04 bumps phase tag; G03 behaviors remain
   assert.equal(config.appName, 'Smart Cleaner');
 

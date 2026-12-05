@@ -27,6 +27,7 @@ export function isUnder(root, candidate) {
 /**
  * Canonicalize via realpath when the path exists.
  * Rejects junction/symlink/reparse escapes that leave the allowed root.
+ * Existing paths that fail realpath resolve to null (caller may refuse).
  */
 export function resolveCanonicalUnder(root, candidate) {
   const lexical = resolveUnder(root, candidate);
@@ -50,6 +51,27 @@ export function resolveCanonicalUnder(root, candidate) {
   }
   if (!isUnder(root, canonical)) return null;
   return path.resolve(canonical);
+}
+
+/**
+ * GOAL 05-A: refuse unresolved realpath for paths that exist on disk.
+ * Non-existent paths return the resolved lexical path (write targets).
+ * @throws {{ code: 'REALPATH_UNRESOLVED' }}
+ */
+export function requireResolvedRealpath(targetPath, label = 'path') {
+  const abs = path.resolve(targetPath);
+  if (!fs.existsSync(abs)) {
+    return abs;
+  }
+  try {
+    return path.resolve(fs.realpathSync.native(abs));
+  } catch (err) {
+    const e = new Error(
+      `realpath を解決できません（拒否）: ${label}: ${abs} (${String(err.message || err)})`,
+    );
+    e.code = 'REALPATH_UNRESOLVED';
+    throw e;
+  }
 }
 
 /** Paths the app may write to (DB / logs / reports / generated fixtures). */

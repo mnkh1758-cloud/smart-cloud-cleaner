@@ -1,26 +1,25 @@
-# Test results (GOAL 04)
+# テスト結果（GOAL 05）
 
-日時: 2026-12-05（Asia/Tokyo）
+実施: 2026-12-05（Asia/Tokyo）
 
-```
-npm test
-→ 42 passed / 0 failed
-```
+## npm test
 
-## 規模
+47 passed / 0 failed
 
-| N | enum | index | 判定 |
-|---|------|-------|------|
-| 1k | 351ms / 1000 files | 856ms / hashed 1000 | PASS |
-| 10k | 453ms / 10000 files | 27331ms / hashed 10000 | PASS |
-| 50k | 9276ms / 50001 files | 535765ms / hashed 50000 | PASS |
+主な数値:
+- scale 1k: files=1000 / hashed=1000
+- decode (fixtures): decoded=14
+- decode-100: **decoded=100**
 
-## デコード
+## npm run test:perf
 
-- 実デコード N = **14**（testdata images）。100k デコードは未実施・非主張。
+- decode-1k: **PASS decoded=1000**
+- 10k: PASS
+- 50k: NOT RUN（中断）
 
-## 整理
+## パッケージスモーク
 
-- testdata 隔離/復元 PASS
-- 実パス拒否 PASS
-- 実データ試行 NOT RUN
+- SmartCleaner-portable.zip + Install-SmartCleaner.ps1
+- SMOKE PASS（installMode=true）
+- SmartCleaner_Setup.exe: NOT RUN
+- 同梱 Node: NOT RUN / PARTIAL
