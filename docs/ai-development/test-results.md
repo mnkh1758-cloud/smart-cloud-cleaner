@@ -2,23 +2,27 @@
 
 実施: 2026-12-05（Asia/Tokyo）
 
-## フォーカス（本スライス）
+## フル npm test（G06LF-E）
 
 ```
-node --test test/g06l-final.test.js test/g06l.test.js test/g06-drive.test.js
-→ 27 passed / 0 failed
+npm test
+→ 86 passed / 0 failed
 ```
 
-- g06l-final: OAuth tokenExchanger / trial vs real / CredMan stub / DriveMetadataApi / surveyStore / identity / JP UI
-- g06l / g06-drive: 既存 LIVE + Drive 比較を維持
+含む: scc01 / g01–g05f / g06a / g06-drive / g06l-b / g06l / g06l-final / g06lf-dpapi
 
-## フル npm test
+## Bundle / smoke
 
-Windows 実機で実施（Bundle は Windows 所有）。本 Cloud スライスでは installer / package-release / smoke-setup 未変更。
+- `npm run package` → `dist/release/SmartCleaner_Setup_Bundle.zip`
+  - size: 43071291
+  - sha256: `c0f97d5ad3f7d67c4e9aa25af5e74fe7fc2cab13e1df2324ef7e29fd0680c5f6`
+- `npm run smoke:setup` → PASS（phase=GOAL-06-LIVE, realOrganizeEnabled=False）
+- `npm run smoke:read-safety` → PASS（realFolderPick=NOT_RUN）
 
 ## NOT RUN
 
 - 実 Google OAuth（資格情報なし）
 - GCP プロジェクト作成
+- 実ユーザーフォルダ選択・実クラウド比較
 - CLEAN / GOAL 07
 - 50k 再試験

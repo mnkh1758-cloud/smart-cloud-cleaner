@@ -12,6 +12,7 @@ import {
   MemoryCredentialStore,
   createDefaultCredentialStore,
   FileCredentialStore,
+  WindowsDpapiCredentialStore,
   WindowsCredentialStore,
 } from '../src/google/credentialStore.js';
 import { exchangeGoogleAuthCode, TOKEN_ENDPOINT } from '../src/google/tokenExchange.js';
@@ -119,21 +120,31 @@ test('G06LF-A: real connect without clientId → needs setup; trial = mock label
   assert.match(done.labelJa, /お試し/);
 });
 
-test('G06LF-A: default credential store prefers memory / CredMan stub (no weak file default)', () => {
+test('G06LF-A: default credential store prefers DPAPI / memory (no weak file default on Windows)', () => {
   const store = createDefaultCredentialStore();
   assert.ok(
     store.backend === 'memory' ||
+      store.backend === 'windows_dpapi' ||
       store.backend === 'windows_credential_manager_stub',
   );
   if (process.platform === 'win32') {
-    assert.equal(store.backend, 'windows_credential_manager_stub');
-    assert.ok(store instanceof WindowsCredentialStore);
+    // Real DPAPI when available; otherwise session memory (never weak file default)
+    assert.ok(
+      store.backend === 'windows_dpapi' || store.backend === 'memory',
+    );
+    if (store.backend === 'windows_dpapi') {
+      assert.ok(store instanceof WindowsDpapiCredentialStore);
+    } else {
+      assert.ok(store instanceof MemoryCredentialStore);
+    }
   } else {
-    assert.equal(store.backend, 'memory');
-    assert.ok(store instanceof MemoryCredentialStore);
+    assert.ok(
+      store.backend === 'memory' || store.backend === 'file_sealed',
+    );
   }
-  // File store remains available but is opt-in only
+  // File store remains available but is opt-in only on Windows
   assert.equal(new FileCredentialStore().backend, 'file_sealed');
+  assert.ok(WindowsCredentialStore);
 });
 
 test('G06LF-B: real Drive survey uses DriveMetadataApi; never silent mock', async () => {
