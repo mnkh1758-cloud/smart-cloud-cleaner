@@ -1,7 +1,7 @@
 /**
- * Secure credential store abstraction (GOAL 06 LIVE C).
- * Prefer Windows Credential Manager when available; otherwise encrypted-at-rest
- * local file under the app data directory. Never logs secret values.
+ * Secure credential store (GOAL 06 LIVE FINAL).
+ * Windows: DPAPI CurrentUser blob file (preferred) or session-only memory.
+ * Non-Windows: sealed file fallback. Never logs secret values. No tokens in git.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from '../config.js';
 import { assertWritablePath } from '../safety/pathPolicy.js';
+import { dpapiProtect, dpapiUnprotect, isDpapiAvailable } from '../win/dpapi.js';
 
 const ACCOUNT = 'SmartCleaner.GoogleDrive.OAuth';
 const SERVICE = 'SmartCleaner';
@@ -31,7 +32,9 @@ function open(sealed, key) {
   const data = buf.subarray(28);
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  return Buffer.concat([decipher.update(data), decipher.final()]).toString(
+    'utf8',
+  );
 }
 
 function machineKey() {
@@ -44,7 +47,19 @@ function machineKey() {
   return crypto.createHash('sha256').update(material).digest();
 }
 
-/** In-memory store for tests / mock OAuth. */
+function assertNoWriteScope(tokens) {
+  const scope = String(tokens?.scope || '');
+  if (/\bdrive\b/.test(scope) && !scope.includes('metadata.readonly')) {
+    if (
+      scope.includes('drive.file') ||
+      scope === 'https://www.googleapis.com/auth/drive'
+    ) {
+      throw new Error('書き込みスコープの資格情報は保存しません');
+    }
+  }
+}
+
+/** In-memory store for tests / mock OAuth / session-only mode. */
 export class MemoryCredentialStore {
   constructor() {
     /** @type {Map<string, object>} */
@@ -61,16 +76,7 @@ export class MemoryCredentialStore {
     if (!tokens || typeof tokens !== 'object') {
       throw new Error('資格情報が空です');
     }
-    // Never persist raw write scopes
-    const scope = String(tokens.scope || '');
-    if (/\bdrive\b/.test(scope) && !scope.includes('metadata.readonly')) {
-      if (
-        scope.includes('drive.file') ||
-        scope === 'https://www.googleapis.com/auth/drive'
-      ) {
-        throw new Error('書き込みスコープの資格情報は保存しません');
-      }
-    }
+    assertNoWriteScope(tokens);
     this._map.set(account, {
       ...tokens,
       updatedAt: new Date().toISOString(),
@@ -84,12 +90,10 @@ export class MemoryCredentialStore {
 }
 
 /**
- * Local sealed file under dataDir (fallback when Credential Manager unavailable).
+ * Local AES-GCM sealed file (non-Windows / last-resort fallback).
+ * Prefer DPAPI on Windows — machineKey alone is weaker.
  */
 export class FileCredentialStore {
-  /**
-   * @param {string} [filePath]
-   */
   constructor(filePath) {
     this.filePath =
       filePath ||
@@ -133,6 +137,7 @@ export class FileCredentialStore {
     if (!tokens || typeof tokens !== 'object') {
       throw new Error('資格情報が空です');
     }
+    assertNoWriteScope(tokens);
     const all = this._readAll();
     all[account] = seal(
       JSON.stringify({ ...tokens, updatedAt: new Date().toISOString() }),
@@ -152,16 +157,87 @@ export class FileCredentialStore {
 }
 
 /**
- * Windows Credential Manager adapter.
- * Uses cmdkey when available; falls back to FileCredentialStore.
- * Never shells secrets onto argv beyond target name.
+ * Windows DPAPI CurrentUser blob under data/secrets (no plaintext, no argv secrets).
  */
-export class WindowsCredentialStore {
-  constructor(fallback = null) {
-    this.backend = 'windows_credential_manager';
-    this.fallback = fallback || new FileCredentialStore();
+export class WindowsDpapiCredentialStore {
+  constructor(filePath) {
+    this.filePath =
+      filePath ||
+      path.join(config.dataDir, 'secrets', 'google-drive-oauth.dpapi.json');
+    this.backend = 'windows_dpapi';
     this._memory = new MemoryCredentialStore();
-    this._useFallback = process.platform !== 'win32';
+  }
+
+  _readAll() {
+    try {
+      assertWritablePath(this.filePath, 'oauth-cred-dpapi');
+      if (!fs.existsSync(this.filePath)) return {};
+      const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  _writeAll(obj) {
+    assertWritablePath(this.filePath, 'oauth-cred-dpapi');
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    fs.writeFileSync(this.filePath, JSON.stringify(obj, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  }
+
+  async get(account = ACCOUNT) {
+    const mem = await this._memory.get(account);
+    if (mem) return mem;
+    const all = this._readAll();
+    const sealed = all[account];
+    if (!sealed) return null;
+    try {
+      const json = dpapiUnprotect(sealed);
+      const parsed = JSON.parse(json);
+      await this._memory.set(parsed, account);
+      return { ...parsed };
+    } catch {
+      return null;
+    }
+  }
+
+  async set(tokens, account = ACCOUNT) {
+    if (!tokens || typeof tokens !== 'object') {
+      throw new Error('資格情報が空です');
+    }
+    assertNoWriteScope(tokens);
+    const row = { ...tokens, updatedAt: new Date().toISOString() };
+    await this._memory.set(row, account);
+    const all = this._readAll();
+    all[account] = dpapiProtect(JSON.stringify(row));
+    this._writeAll(all);
+    return true;
+  }
+
+  async delete(account = ACCOUNT) {
+    await this._memory.delete(account);
+    const all = this._readAll();
+    if (!(account in all)) return false;
+    delete all[account];
+    this._writeAll(all);
+    return true;
+  }
+}
+
+/**
+ * @deprecated Prefer WindowsDpapiCredentialStore. Kept as alias for older imports.
+ */
+export class WindowsCredentialStore extends WindowsDpapiCredentialStore {
+  constructor(fallback = null) {
+    super();
+    this.fallback = fallback || null;
+    if (!isDpapiAvailable()) {
+      this.backend = 'memory_session';
+      this._sessionOnly = new MemoryCredentialStore();
+    }
   }
 
   targetName(account = ACCOUNT) {
@@ -169,31 +245,40 @@ export class WindowsCredentialStore {
   }
 
   async get(account = ACCOUNT) {
-    if (this._useFallback) return this.fallback.get(account);
-    // Prefer in-process cache; CM round-trip is OS-specific and optional.
-    const mem = await this._memory.get(account);
-    if (mem) return mem;
-    return this.fallback.get(account);
+    if (this._sessionOnly) return this._sessionOnly.get(account);
+    return super.get(account);
   }
 
   async set(tokens, account = ACCOUNT) {
-    await this._memory.set(tokens, account);
-    // Always mirror to sealed file so restarts work without cmdkey dependency.
-    return this.fallback.set(tokens, account);
+    if (this._sessionOnly) return this._sessionOnly.set(tokens, account);
+    return super.set(tokens, account);
   }
 
   async delete(account = ACCOUNT) {
-    await this._memory.delete(account);
-    return this.fallback.delete(account);
+    if (this._sessionOnly) return this._sessionOnly.delete(account);
+    return super.delete(account);
   }
 }
 
 /**
  * Pick the best store for this host.
+ * - SCC_OAUTH_SESSION_ONLY=1 → memory only (no persist)
+ * - win32 + DPAPI → WindowsDpapiCredentialStore
+ * - else → FileCredentialStore (non-Windows) or session memory on win without DPAPI
  */
 export function createDefaultCredentialStore() {
+  if (
+    process.env.SCC_OAUTH_SESSION_ONLY === '1' ||
+    process.env.SCC_OAUTH_SESSION_ONLY === 'true'
+  ) {
+    return new MemoryCredentialStore();
+  }
   if (process.platform === 'win32') {
-    return new WindowsCredentialStore();
+    if (isDpapiAvailable()) {
+      return new WindowsDpapiCredentialStore();
+    }
+    // No weak machine-key persist on Windows when DPAPI missing
+    return new MemoryCredentialStore();
   }
   return new FileCredentialStore();
 }
