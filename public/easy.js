@@ -173,15 +173,59 @@ async function openGoogleDrivePanel() {
   }
 }
 
+function renderCompareSummary(data) {
+  const box = $('cloud-compare-box');
+  box.classList.remove('hidden');
+  if (!data.compare) {
+    box.innerHTML =
+      '<p class="soft">Googleドライブは未接続のため、比較はまだできません。</p>';
+    setGdriveBadge('未接続', false);
+    return;
+  }
+  const c = data.compare.counts || {};
+  const mockNote = data.mock
+    ? '<p class="soft">お試し（モック）の結果です。実アカウントではありません。</p>'
+    : '';
+  box.innerHTML = `
+    <h3>比較の要約</h3>
+    ${mockNote}
+    <ul class="plain-list">
+      <li>同じ内容（確認済み）: ${escapeHtml(String(c.bothExact ?? 0))}</li>
+      <li>似ている候補: ${escapeHtml(String(c.nameSizeCandidates ?? 0))}</li>
+      <li>片側のみ: ${escapeHtml(String(c.oneSideOnly ?? 0))}</li>
+      <li>未確認: ${escapeHtml(String(c.unconfirmed ?? 0))}</li>
+      <li>保留: ${escapeHtml(String(c.held ?? 0))}</li>
+    </ul>
+    <p class="soft">削除・移行はできません。調べるだけです。</p>`;
+  setGdriveBadge(data.labelJa || '比較結果', true);
+}
+
 async function openCrossComparePanel() {
   try {
     $('cloud-title').textContent = 'ワンドライブとGoogleドライブを比べる';
     setCloudStatus('調査中…');
     setGdriveBadge('調査中…', false);
     show('step-cloud');
+    // Feed OneDrive survey into compare session when available
+    let leftSurveyId = null;
+    try {
+      const od = await api('/api/onedrive/survey', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      leftSurveyId = od.surveyId || null;
+    } catch {
+      leftSurveyId = null;
+    }
+    const folderInput = $('gdrive-folder-id');
+    const folderId = folderInput ? String(folderInput.value || '').trim() : '';
     const data = await api('/api/compare/cross', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify({
+        leftSurveyId,
+        folderId: folderId || undefined,
+        buildOneDriveSurvey: !leftSurveyId,
+      }),
     });
     setCloudStatus(data.labelJa || data.status || '未接続');
     renderCloudSafety([
@@ -189,32 +233,14 @@ async function openCrossComparePanel() {
       '削除・移行はできません',
       '実整理は無効です',
     ]);
-    const box = $('cloud-compare-box');
-    if (data.compare) {
-      const c = data.compare.counts || {};
-      box.classList.remove('hidden');
-      box.innerHTML = `
-        <h3>比較の要約</h3>
-        <ul class="plain-list">
-          <li>同じ内容（SHA-256）: ${escapeHtml(String(c.bothExact ?? 0))}</li>
-          <li>候補（名前・大きさ／MD5）: ${escapeHtml(String(c.nameSizeCandidates ?? 0))}</li>
-          <li>片側のみ: ${escapeHtml(String(c.oneSideOnly ?? 0))}</li>
-          <li>未確認: ${escapeHtml(String(c.unconfirmed ?? 0))}</li>
-          <li>保留: ${escapeHtml(String(c.held ?? 0))}</li>
-        </ul>`;
-      setGdriveBadge(data.labelJa || '比較結果', true);
-    } else {
-      box.classList.remove('hidden');
-      box.innerHTML =
-        '<p class="soft">Googleドライブは未接続のため、比較はまだできません。</p>';
-      setGdriveBadge('未接続', false);
-    }
+    renderCompareSummary(data);
   } catch (err) {
     setCloudStatus('未確認');
     alert(String(err.message || err));
   }
 }
 
+/** 接続する = real OAuth path (setup message if client missing). */
 $('btn-gdrive-connect').addEventListener('click', async () => {
   try {
     setCloudStatus('接続準備中…');
@@ -223,12 +249,55 @@ $('btn-gdrive-connect').addEventListener('click', async () => {
       body: JSON.stringify({}),
     });
     state.googleDrive = data;
+    if (data.needsClientSetup) {
+      setCloudStatus(data.labelJa || '接続の準備が必要です');
+      setGdriveBadge('準備が必要', false);
+      renderCloudSafety([
+        data.message || 'クライアント設定が必要です',
+        'お試しなら今すぐ使えます',
+        '調べるだけです。無断でダウンロードしません',
+      ]);
+      return;
+    }
+    if (data.authUrl) {
+      setCloudStatus(data.labelJa || 'ブラウザで許可してください');
+      setGdriveBadge('接続準備中…', false);
+      renderCloudSafety([
+        data.message || 'ブラウザで許可してください',
+        '調べるだけです',
+        '無断でダウンロードしません',
+      ]);
+      window.open(data.authUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
     setCloudStatus(data.labelJa || '接続済み');
     setGdriveBadge(data.labelJa || '接続済み', true);
     renderCloudSafety([
       data.message || '接続しました',
       '調べるだけです',
       '無断でダウンロードしません',
+    ]);
+  } catch (err) {
+    setCloudStatus('未接続');
+    alert(String(err.message || err));
+  }
+});
+
+/** お試し = mock, clearly labeled. */
+$('btn-gdrive-trial').addEventListener('click', async () => {
+  try {
+    setCloudStatus('お試し接続中…');
+    const data = await api('/api/google-drive/connect-trial', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    state.googleDrive = data;
+    setCloudStatus(data.labelJa || '接続済み（お試し）');
+    setGdriveBadge(data.labelJa || '接続済み（お試し）', true);
+    renderCloudSafety([
+      data.message || 'お試し接続しました（モック）',
+      '実アカウントにはつながっていません',
+      '調べるだけです。無断でダウンロードしません',
     ]);
   } catch (err) {
     setCloudStatus('未接続');
@@ -254,16 +323,20 @@ $('btn-gdrive-disconnect').addEventListener('click', async () => {
 $('btn-gdrive-survey').addEventListener('click', async () => {
   try {
     setCloudStatus('調査中…');
+    const folderInput = $('gdrive-folder-id');
+    const folderId = folderInput ? String(folderInput.value || '').trim() : '';
     const data = await api('/api/google-drive/survey', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify({ folderId: folderId || undefined }),
     });
     setCloudStatus(data.labelJa || (data.ok ? '調査完了' : '未接続'));
     const box = $('cloud-compare-box');
     box.classList.remove('hidden');
     if (data.surveyId) {
-      box.innerHTML = `<p>調査ID: ${escapeHtml(data.surveyId.slice(0, 8))}…（${escapeHtml(String(data.fileCount ?? 0))} 件）</p>
+      const mockLabel = data.mock ? '（お試し）' : '';
+      box.innerHTML = `<p>調べました${escapeHtml(mockLabel)}: ${escapeHtml(String(data.fileCount ?? 0))} 件</p>
         <p class="soft">${escapeHtml(data.message || '')}</p>`;
+      state.lastDriveSurveyId = data.surveyId;
     } else {
       box.innerHTML = `<p class="soft">${escapeHtml(data.message || '未接続')}</p>`;
     }
@@ -271,6 +344,10 @@ $('btn-gdrive-survey').addEventListener('click', async () => {
     setCloudStatus('未確認');
     alert(String(err.message || err));
   }
+});
+
+$('btn-cloud-compare').addEventListener('click', () => {
+  openCrossComparePanel();
 });
 
 async function boot() {

@@ -244,11 +244,19 @@ export class MockGoogleDriveApi {
       throw new DriveApiError('不正な pageToken です', 'BAD_PAGE_TOKEN', 400);
     }
 
-    const slice = this.files.slice(start, start + pageSize);
+    let pool = this.files;
+    if (params.folderId) {
+      const folderId = String(params.folderId);
+      pool = this.files.filter((f) => {
+        const parents = Array.isArray(f.parents) ? f.parents : [];
+        return parents.includes(folderId);
+      });
+    }
+    const slice = pool.slice(start, start + pageSize);
     const next = start + pageSize;
     return {
       files: slice,
-      nextPageToken: next < this.files.length ? String(next) : undefined,
+      nextPageToken: next < pool.length ? String(next) : undefined,
       incompleteSearch: false,
     };
   }

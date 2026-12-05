@@ -381,13 +381,16 @@ test('G06L-D: minimal JP UI connect/disconnect/compare states', () => {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(html, /btn-gdrive-connect/);
   assert.match(html, /btn-gdrive-disconnect/);
+  assert.match(html, /btn-gdrive-trial/);
   assert.match(html, /接続する/);
+  assert.match(html, /お試し/);
   assert.match(html, /切断する/);
   assert.match(html, /未接続/);
 
   const easy = fs.readFileSync(path.join(ROOT, 'public', 'easy.js'), 'utf8');
   assert.match(easy, /調査中…/);
   assert.match(easy, /\/api\/google-drive\/connect/);
+  assert.match(easy, /\/api\/google-drive\/connect-trial/);
   assert.match(easy, /\/api\/google-drive\/disconnect/);
   assert.match(easy, /\/api\/google-drive\/survey/);
   assert.match(easy, /\/api\/compare\/cross/);

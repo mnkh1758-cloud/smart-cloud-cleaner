@@ -1,6 +1,7 @@
 /**
- * Server-side cross-compare survey store (GOAL 06 LIVE D).
+ * Server-side cross-compare survey store (GOAL 06 LIVE FINAL).
  * Compare must use these surveys — never trust client-supplied hashes.
+ * Tracks account / storage / mock-vs-real / scope metadata per survey.
  */
 import crypto from 'node:crypto';
 
@@ -17,6 +18,17 @@ function prune() {
 }
 
 /**
+ * True only in test / explicit opt-in. Distribute builds never honor
+ * allowClientSurveysForTest from the wire.
+ */
+export function clientSurveysAllowedForTest() {
+  return (
+    process.env.NODE_ENV === 'test' ||
+    process.env.SCC_ALLOW_CLIENT_SURVEYS_FOR_TEST === '1'
+  );
+}
+
+/**
  * Persist a server-built survey. Returns opaque surveyId.
  * @param {object} survey
  * @param {object} [meta]
@@ -30,6 +42,12 @@ export function putSurvey(survey, meta = {}) {
     complete: survey.complete === true,
     files: Array.isArray(survey.files) ? survey.files.map(sanitizeFile) : [],
     source: meta.source || 'server',
+    account: meta.account || survey.account || null,
+    storage: meta.storage || survey.storage || survey.provider || null,
+    mock: meta.mock === true || survey.mock === true,
+    scope: meta.scope || survey.scope || null,
+    folderId: meta.folderId || survey.folderId || null,
+    rootPath: meta.rootPath || survey.rootPath || null,
     createdAt: Date.now(),
     expiresAt: Date.now() + TTL_MS,
   };
@@ -69,6 +87,12 @@ export function getSurvey(surveyId) {
     files: row.files.map((f) => ({ ...f })),
     id: row.id,
     source: row.source,
+    account: row.account,
+    storage: row.storage,
+    mock: row.mock === true,
+    scope: row.scope,
+    folderId: row.folderId,
+    rootPath: row.rootPath,
   };
 }
 
@@ -82,6 +106,7 @@ export function clearSurveys() {
 
 /**
  * Reject client bodies that try to supply authoritative checksums.
+ * allowClientSurveysForTest is ignored outside test / explicit env.
  * @param {object} body
  */
 export function rejectClientHashPayload(body = {}) {
@@ -90,7 +115,9 @@ export function rejectClientHashPayload(body = {}) {
   const hasClientFiles =
     (left && Array.isArray(left.files) && left.files.length > 0) ||
     (right && Array.isArray(right.files) && right.files.length > 0);
-  if (hasClientFiles && !body.allowClientSurveysForTest) {
+  const allowTest =
+    body.allowClientSurveysForTest === true && clientSurveysAllowedForTest();
+  if (hasClientFiles && !allowTest) {
     const err = new Error(
       'クライアント送信のハッシュ／調査結果は信頼しません。サーバー側 surveyId を使ってください。',
     );

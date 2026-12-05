@@ -18,6 +18,7 @@ import {
   MemoryCredentialStore,
   createDefaultCredentialStore,
 } from './credentialStore.js';
+import { exchangeGoogleAuthCode } from './tokenExchange.js';
 
 const DEFAULT_REDIRECT = 'http://127.0.0.1:8787/oauth/google/callback';
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -56,7 +57,12 @@ export class DesktopOAuthSession {
       options.clientSecret || process.env.SCC_GOOGLE_CLIENT_SECRET || null;
     this.redirectUri = options.redirectUri || DEFAULT_REDIRECT;
     this.mock = options.mock !== false;
-    this.tokenExchanger = options.tokenExchanger || null;
+    // Real path: default to Google token endpoint (injectable for tests).
+    // Mock connect never calls this.
+    this.tokenExchanger =
+      options.tokenExchanger !== undefined
+        ? options.tokenExchanger
+        : exchangeGoogleAuthCode;
     this.scope = DRIVE_METADATA_READONLY_SCOPE;
     /** @type {Map<string, object>} */
     this._pending = new Map();
@@ -86,13 +92,15 @@ export class DesktopOAuthSession {
         backend: this.store.backend,
       };
     }
+    const isMock = this.mock === true || tokens.mock === true;
+    this.mock = isMock;
     this._status = 'connected';
-    this._labelJa = this.mock ? '接続済み（モック）' : '接続済み';
+    this._labelJa = isMock ? '接続済み（お試し）' : '接続済み';
     return {
       connected: true,
-      status: this.mock ? 'mock_connected' : 'connected',
+      status: isMock ? 'mock_connected' : 'connected',
       labelJa: this._labelJa,
-      mock: this.mock,
+      mock: isMock,
       scope: tokens.scope || this.scope,
       clientConfigured: Boolean(this.clientId),
       backend: this.store.backend,
@@ -149,11 +157,12 @@ export class DesktopOAuthSession {
       mock: useMock,
       clientConfigured: Boolean(this.clientId),
       labelJa: this._labelJa,
+      needsClientSetup: !useMock && !this.clientId,
       message: useMock
-        ? 'モック OAuth（実 GCP プロジェクト未作成）。state 検証付き。'
+        ? 'お試し接続（モック）。実アカウントにはつながりません。'
         : this.clientId
           ? 'ブラウザで許可してください'
-          : 'clientId 未設定のため実認可は開始できません（承認後に設定）',
+          : 'クライアント未設定のため実接続の準備が必要です（お試しは使えます）',
     };
   }
 
@@ -196,7 +205,7 @@ export class DesktopOAuthSession {
         expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
         mock: true,
       };
-    } else if (this.tokenExchanger) {
+    } else if (typeof this.tokenExchanger === 'function') {
       tokens = await this.tokenExchanger({
         code,
         codeVerifier: pending.codeVerifier,
@@ -205,10 +214,11 @@ export class DesktopOAuthSession {
         clientSecret: this.clientSecret,
       });
       assertMetadataScope(tokens.scope || this.scope);
+      tokens = { ...tokens, mock: false };
     } else {
       this._pending.delete(state);
       const err = new Error(
-        '実トークン交換は未配線です（GCP client 承認後）。モックを使ってください。',
+        '実トークン交換は未配線です（GCP client 承認後）。お試し（モック）を使ってください。',
       );
       err.code = 'OAUTH_EXCHANGE_NOT_WIRED';
       throw err;
@@ -217,8 +227,9 @@ export class DesktopOAuthSession {
     assertMetadataScope(tokens.scope || this.scope);
     await this.store.set(tokens);
     this._pending.delete(state);
+    this.mock = pending.mock === true;
     this._status = 'connected';
-    this._labelJa = pending.mock ? '接続済み（モック）' : '接続済み';
+    this._labelJa = pending.mock ? '接続済み（お試し）' : '接続済み';
     return {
       ok: true,
       connected: true,
@@ -255,7 +266,12 @@ let sharedSession = null;
 
 export function getSharedOAuthSession(options = {}) {
   if (!sharedSession) {
-    sharedSession = new DesktopOAuthSession(options);
+    // Production shared session: real path available when clientId set;
+    // mock flag tracks last connect mode (updated by beginAuthorize).
+    sharedSession = new DesktopOAuthSession({
+      mock: false,
+      ...options,
+    });
   }
   return sharedSession;
 }
@@ -267,6 +283,14 @@ export function resetSharedOAuthSession(options = {}) {
     ...options,
   });
   return sharedSession;
+}
+
+/**
+ * Mark session mock/real mode after a successful connect.
+ * beginAuthorize already stamps pending.mock; completeAuthorize updates label.
+ */
+export function markOAuthMockMode(session, mock) {
+  if (session) session.mock = mock === true;
 }
 
 export { assertMetadataScope, DRIVE_METADATA_READONLY_SCOPE };

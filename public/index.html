@@ -63,10 +63,14 @@
         <div id="cloud-compare-box" class="hidden"></div>
         <div class="cta-row wrap" id="cloud-actions">
           <button type="button" class="btn-lg primary" id="btn-gdrive-connect">接続する</button>
+          <button type="button" class="btn-lg" id="btn-gdrive-trial">お試し</button>
           <button type="button" class="btn-lg" id="btn-gdrive-disconnect">切断する</button>
           <button type="button" class="btn-lg" id="btn-gdrive-survey">調べる</button>
+          <button type="button" class="btn-lg" id="btn-cloud-compare">比べる</button>
           <button type="button" class="btn-lg" id="btn-cloud-back">もどる</button>
         </div>
+        <label class="soft" for="gdrive-folder-id">調べるフォルダ（任意・お試しは空でOK）</label>
+        <input type="text" id="gdrive-folder-id" class="text-input" placeholder="フォルダID（空＝ルート／お試し）" autocomplete="off" />
         <p class="soft">削除・移行ボタンはありません。実データの整理は無効です。無断でダウンロードしません。</p>
       </section>
 

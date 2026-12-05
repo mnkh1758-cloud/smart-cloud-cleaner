@@ -155,6 +155,7 @@ export class GoogleDriveProvider extends StorageProvider {
     this.api.assertsReadOnlyScope();
     const maxEntries = options.maxEntries ?? 50000;
     const pageSize = options.pageSize ?? this.api.pageSize;
+    const folderId = options.folderId || null;
 
     let total = 0;
     let fileCount = 0;
@@ -174,7 +175,7 @@ export class GoogleDriveProvider extends StorageProvider {
 
     try {
       do {
-        const page = await this.api.listFiles({ pageToken, pageSize });
+        const page = await this.api.listFiles({ pageToken, pageSize, folderId });
         pages += 1;
         for (const raw of page.files || []) {
           if (total >= maxEntries) {
@@ -239,7 +240,8 @@ export class GoogleDriveProvider extends StorageProvider {
     }
 
     return {
-      root: 'gdrive:root',
+      root: folderId ? `gdrive:${folderId}` : 'gdrive:root',
+      folderId: folderId || null,
       total,
       fileCount,
       dirCount,

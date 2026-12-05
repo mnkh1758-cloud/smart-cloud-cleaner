@@ -16,6 +16,20 @@ import {
 const LIST_FIELDS =
   'nextPageToken,incompleteSearch,files(id,name,mimeType,size,md5Checksum,sha256Checksum,parents,modifiedTime,shortcutDetails)';
 
+/** Drive file/folder ids are opaque alphanumerics (plus _-). */
+export function sanitizeDriveFolderId(raw) {
+  if (raw == null || raw === '') return null;
+  const id = String(raw).trim();
+  if (!id || id === 'root') return id === 'root' ? 'root' : null;
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    const err = new Error('フォルダ ID の形式が不正です');
+    err.code = 'BAD_FOLDER_ID';
+    err.status = 400;
+    throw err;
+  }
+  return id;
+}
+
 /**
  * Credential-backed metadata client. Uses fetch when live; refuses content DL.
  */
@@ -117,16 +131,26 @@ export class DriveMetadataApi {
     }
 
     const pageSize = Math.max(1, Math.min(Number(params.pageSize) || 100, 1000));
+    const folderId = sanitizeDriveFolderId(params.folderId);
+    // Folder-scoped list only — never broad unscoped crawl unless folderId omitted intentionally.
+    // When folderId is set, restrict to direct children of that folder.
+    let q = 'trashed=false';
+    if (folderId && folderId !== 'root') {
+      q = `'${folderId}' in parents and trashed=false`;
+    } else if (folderId === 'root') {
+      q = `'root' in parents and trashed=false`;
+    }
     const qs = new URLSearchParams({
       pageSize: String(pageSize),
       fields: LIST_FIELDS,
       spaces: 'drive',
-      q: "trashed=false",
+      q,
       supportsAllDrives: 'false',
     });
     if (params.pageToken) qs.set('pageToken', String(params.pageToken));
 
     const url = `https://www.googleapis.com/drive/v3/files?${qs.toString()}`;
+    // Never log Authorization / token
     const res = await this.fetchImpl(url, {
       method: 'GET',
       headers: {
