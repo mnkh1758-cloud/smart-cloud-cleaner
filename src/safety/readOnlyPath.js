@@ -156,7 +156,7 @@ export async function verifyArtificialReadSafety() {
 
 export function readSafetyStatus() {
   return {
-    phase: 'GOAL-06-LIVE',
+    phase: 'GOAL-06-DESKTOP',
     agentPicksRealFolders: AGENT_PICKS_REAL_FOLDERS,
     realOrganizeEnabled: config.realOrganizeEnabled === true,
     realFolderPick: process.env.SCC_NAMED_REAL_FOLDER

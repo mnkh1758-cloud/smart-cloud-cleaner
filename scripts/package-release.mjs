@@ -316,6 +316,7 @@ function stageApp() {
       '- npm packages listed in package.json dependencies (express, sharp, koffi, …)',
       '',
       'This package does not include developer databases, .env secrets, or personal photos.',
+      'The desktop window uses Microsoft Edge already installed on Windows. Edge is not bundled.',
       '',
     ].join('\r\n'),
     'utf8',
@@ -456,7 +457,7 @@ function writeInstallReadme() {
   fs.writeFileSync(
     p,
     [
-      'Smart Cleaner — 正式配布（GOAL 05 FINAL）',
+      'Smart Cleaner — 正式配布（GOAL 06 DESKTOP）',
       '',
       '同梱物:',
       '  SmartCleaner_Setup.exe     … インストーラ（管理者権限不要）',
@@ -466,7 +467,8 @@ function writeInstallReadme() {
       '  1. このフォルダ（または Bundle ZIP を展開した場所）で Setup を実行',
       '  2. プログラム: %LOCALAPPDATA%\\Programs\\SmartCleaner',
       '  3. データ: %LOCALAPPDATA%\\SmartCleaner',
-      '  4. 起動: scripts\\SmartCleaner.vbs（同梱 runtime\\node.exe を使用）',
+      '  4. 起動: デスクトップの「Smart Cleaner (配布版)」または scripts\\SmartCleaner.vbs',
+      '     アドレスの入力は不要です。専用の画面が開きます。',
       '',
       '注意:',
       '  - npm install は不要です',
@@ -484,7 +486,7 @@ function writeInstallReadme() {
 function writeManifest({ setupPath, zipPath, bundlePath, nodeSha256 }) {
   const manifest = {
     createdAt: new Date().toISOString(),
-    phase: 'GOAL-06-LIVE',
+    phase: 'GOAL-06-DESKTOP',
     packageMethod: 'SmartCleaner_Setup.exe + payload → one Bundle ZIP',
     nodeVersion: NODE_VERSION,
     nodeZipSha256: nodeSha256,

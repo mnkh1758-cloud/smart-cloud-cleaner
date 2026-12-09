@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import express from 'express';
 import { config } from './config.js';
 import {
   audit,
+  closeDb,
   countByLocality,
   getDb,
   getLatestScanSummary,
@@ -123,6 +125,7 @@ app.get('/api/health', (_req, res) => {
     userDataRoot: config.userDataRoot,
     realOrganizeEnabled: false,
     installMode: process.env.SCC_INSTALL_MODE === '1',
+    desktopWindow: process.env.SCC_DESKTOP_WINDOW === '1',
   });
 });
 
@@ -281,7 +284,11 @@ app.post('/api/google-drive/connect', requireCsrf, async (req, res) => {
       ...started,
       status: 'authorizing',
       labelJa: 'ブラウザで許可してください',
-      message: 'ブラウザで許可すると、このアプリにもどります。',
+      message:
+        process.env.SCC_DESKTOP_WINDOW === '1'
+          ? '許可画面はいつものブラウザで開きます。許可すると、このアプリにもどります。'
+          : 'ブラウザで許可すると、このアプリにもどります。',
+      desktopWindow: process.env.SCC_DESKTOP_WINDOW === '1',
       realOrganizeEnabled: false,
     });
   } catch (err) {
@@ -1264,6 +1271,69 @@ app.post('/api/delete', requireCsrf, (_req, res) => {
     blocked: true,
     detail: blocked.error,
   });
+});
+
+/**
+ * Google sign-in must leave the dedicated window.
+ * Only https://accounts.google.com/ is allowed, and only when the desktop launcher set the flag.
+ */
+function googleAuthUrlOrNull(raw) {
+  let url;
+  try {
+    url = new URL(String(raw || ''));
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.hostname !== 'accounts.google.com') return null;
+  if (url.username || url.password) return null;
+  return url.toString();
+}
+
+app.post('/api/desktop/open-browser', requireCsrf, (req, res) => {
+  if (process.env.SCC_DESKTOP_WINDOW !== '1') {
+    return res.status(404).json({ error: 'not found' });
+  }
+  const url = googleAuthUrlOrNull(req.body?.url);
+  if (!url) {
+    return res.status(400).json({
+      error: '許可画面として開けるアドレスではありません',
+      blocked: true,
+    });
+  }
+  if (process.platform !== 'win32') {
+    return res.status(400).json({ error: 'この起動方法は Windows 専用です' });
+  }
+  const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+  res.json({ ok: true, opened: true });
+});
+
+/** Launcher-only stop. Token is never accepted from the page. */
+app.post('/api/desktop/shutdown', (req, res) => {
+  const expected = process.env.SCC_SHUTDOWN_TOKEN || '';
+  if (!expected) return res.status(404).json({ error: 'not found' });
+  const got = req.get('x-scc-shutdown') || '';
+  if (got !== expected) {
+    return res.status(403).json({ error: '終了できません', blocked: true });
+  }
+  res.json({ ok: true, stopping: true });
+  setTimeout(() => {
+    try {
+      requestCancel();
+    } catch {
+      /* no running job */
+    }
+    try {
+      closeDb();
+    } catch {
+      /* already closed */
+    }
+    process.exit(0);
+  }, 150);
 });
 
 function listenWithPortFallback(startPort, attempts = 5) {

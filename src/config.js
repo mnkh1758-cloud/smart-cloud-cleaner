@@ -40,8 +40,8 @@ const dataBesideApp = userDataRoot === APP_ROOT;
 
 export const config = {
   appName: 'Smart Cleaner',
-  /** Display / schema phase tag for GOAL 06 LIVE */
-  phase: 'GOAL-06-LIVE',
+  /** Display / schema phase tag for GOAL 06 DESKTOP FINAL */
+  phase: 'GOAL-06-DESKTOP',
   productTagline: 'かんたん写真・ファイル整理',
   host: '127.0.0.1',
   port: Number(process.env.SCC_PORT || 8787),

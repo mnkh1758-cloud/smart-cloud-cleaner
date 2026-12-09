@@ -19,8 +19,10 @@
 - 保護対象パスの手動登録
 - 容量集計レポート（論理／オンディスク／保護／確定削減／類似未確定の分離・SHA≠pixel）
 - SQLite への索引書き込み（作業フォルダ内、またはインストール時は `%LOCALAPPDATA%\SmartCleaner`）
-- `http://127.0.0.1:8787` のかんたん画面／詳細画面
+- `http://127.0.0.1:8787` のかんたん画面／詳細画面（専用ウィンドウの中だけ。利用者が URL を入力しない）
 - ランチャーによる既存プロセス再利用・ポート競合時の退避・同梱 Node
+- 専用ウィンドウを閉じたとき、そのランチャーが起動したサーバーだけをトークン付き `/api/desktop/shutdown` で止める
+- Google の許可画面は `https://accounts.google.com/` だけを、専用ウィンドウの外の通常ブラウザで開く
 - Desktop への `Smart Cleaner.lnk` 1 件作成（既存上書きなし）
 - ポータブル同梱 Node + Setup.exe による per-user インストール（開発用 `SmartCloudCleaner` 上書き禁止）
 

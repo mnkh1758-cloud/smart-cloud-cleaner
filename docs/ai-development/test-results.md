@@ -1,28 +1,61 @@
-# テスト結果（GOAL 06 LIVE FINAL）
+# テスト結果（GOAL 06 DESKTOP FINAL）
 
-実施: 2026-12-05（Asia/Tokyo）
+実施: 2026-12-09（Asia/Tokyo）  
+バージョン: 0.10.0  
+HEAD 作業前: `0cefed18325b6621d2501687aff9563e35a93579`
 
-## フル npm test（G06LF-E）
+## npm test
 
 ```
 npm test
-→ 86 passed / 0 failed
+→ 89 passed / 0 failed
 ```
 
-含む: scc01 / g01–g05f / g06a / g06-drive / g06l-b / g06l / g06l-final / g06lf-dpapi
+追加: `test/g06-desktop.test.js`（専用ウィンドウの起動脚本、停止トークン、Google 許可 URL の拒否）
 
-## Bundle / smoke
+## 起動（開発アイコンと同じ VBS）
 
-- `npm run package` → `dist/release/SmartCleaner_Setup_Bundle.zip`
-  - size: 43071291
-  - sha256: `c0f97d5ad3f7d67c4e9aa25af5e74fe7fc2cab13e1df2324ef7e29fd0680c5f6`
-- `npm run smoke:setup` → PASS（phase=GOAL-06-LIVE, realOrganizeEnabled=False）
-- `npm run smoke:read-safety` → PASS（realFolderPick=NOT_RUN）
+PASS
+
+- 停止状態から `scripts\SmartCleaner.vbs` で起動
+- health: `phase=GOAL-06-DESKTOP` `desktopWindow=true` `realOrganizeEnabled=false` `bind=127.0.0.1:8787`
+- ウィンドウ題名: `Smart Cleaner — かんたん写真・ファイル整理`
+- プロセスは `msedge --app=http://127.0.0.1:8787/` と専用プロファイル `scc-edge-*`
+- 二度目の起動はサーバーを増やさず、ログは「二重起動: 既存の画面を前面にします」
+- 画面を閉じると、その起動で上げた node だけが停止（LISTENING なし）
+- かんたん画面の「テスト用フォルダで試す」は `testdata` だけを選択
+
+## 配布
+
+`npm run package` PASS  
+`npm run smoke:setup` PASS（phase=GOAL-06-DESKTOP, installMode=True, realOrganizeEnabled=False, testdata scan total=61, 更新, アンインストール, 開発用 lnk と開発フォルダは不変）
+
+配布版のサイレントインストール（`/S /Shortcut`）PASS
+
+- 追加アイコン: `Smart Cleaner (配布版).lnk`（既存の `Smart Cleaner.lnk` はハッシュ不変）
+- アイコン: `public\icons\app.ico`
+- 同梱 Node で専用ウィンドウが開く。`appRoot` は `%LOCALAPPDATA%\Programs\SmartCleaner`
+- 閉じるとサーバー停止。アンインストールでプログラムと配布版アイコンだけを削除。ユーザーデータは残す。利用者の別 Edge ウィンドウは残った
+
+## 配布ファイル
+
+| 項目 | 値 |
+|------|----|
+| ファイル | `dist\release\SmartCleaner_Setup_Bundle.zip` |
+| サイズ | 43079076 bytes |
+| SHA-256 | `f23fa481b531849b472aa4ae3f61f439b12409990548133be9a36858348687c3` |
+| 中の Setup.exe SHA-256 | `6202947d79f9fada4b476ee946164f373c3004d4d00aabb6f461c22d85aac3c8`（18944 bytes） |
+| 同梱 Node | 22.21.1 win-x64 |
+| 署名 | なし |
+| 対応 | 64-bit Windows（Microsoft Edge が入っていること。Windows 10/11 の標準構成） |
+
+payload に sqlite、`.env`、認証情報は含まれない。
 
 ## NOT RUN
 
-- 実 Google OAuth（資格情報なし）
-- GCP プロジェクト作成
-- 実ユーザーフォルダ選択・実クラウド比較
-- CLEAN / GOAL 07
-- 50k 再試験
+- 実フォルダの調査（利用者が対象を指定していない）
+- 実 Google OAuth / 実クラウド比較
+- 他の Windows パソコン
+- 開発機の再起動後の起動
+- コード署名
+- Apple 版 / Android 版の実装

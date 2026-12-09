@@ -233,11 +233,12 @@ namespace SmartCleanerSetup
 
                 string shortcutName = DistDesktopShortcut;
                 File.WriteAllText(Path.Combine(installDir, "install.marker"),
-                    "GOAL-06\n" +
+                    "GOAL-06-DESKTOP\n" +
                     "installDir=" + installDir + "\n" +
                     "dataDir=" + dataDir + "\n" +
                     "shortcut=" + shortcutName + "\n" +
                     "bundledNode=runtime\\node.exe\n" +
+                    "window=edge-app\n" +
                     "owner=SmartCleaner\n",
                     Encoding.UTF8);
 
@@ -245,9 +246,9 @@ namespace SmartCleanerSetup
                 File.WriteAllText(uninstallPs1, BuildUninstallScript(installDir, dataDir, shortcutName), Encoding.UTF8);
                 File.WriteAllText(Path.Combine(installDir, "UNINSTALL.txt"),
                     "アンインストール手順\r\n" +
-                    "1. Smart Cleaner を終了（ブラウザと node プロセス）\r\n" +
+                    "1. Smart Cleaner の画面を閉じます。\r\n" +
                     "2. PowerShell で: " + uninstallPs1 + "\r\n" +
-                    "3. データ（" + dataDir + "）は確認後に削除できます（既定は残す）。\r\n" +
+                    "3. データ（" + dataDir + "）は確認後に削除できます（既定は残す）。写真や文書は消しません。\r\n" +
                     "4. 開発用 " + devDir + " と既存「" + ProtectedDesktopShortcut + "」は削除しません。\r\n" +
                     "署名: 本インストーラはコード署名されていません（SmartScreen 警告の可能性）。\r\n",
                     Encoding.UTF8);
@@ -261,7 +262,9 @@ namespace SmartCleanerSetup
                 {
                     MessageBox.Show(
                         "インストールが完了しました。\n\n" + installDir +
-                        "\n\n起動: scripts\\SmartCleaner.vbs（同梱 Node）\n" +
+                        "\n\n起動: デスクトップの「Smart Cleaner (配布版)」\n" +
+                        "または scripts\\SmartCleaner.vbs\n" +
+                        "アドレスの入力は不要です。\n" +
                         "アンインストール: UNINSTALL.txt を参照",
                         "Smart Cleaner セットアップ",
                         MessageBoxButtons.OK,
@@ -352,6 +355,12 @@ namespace SmartCleanerSetup
             sb.AppendLine("Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |");
             sb.AppendLine("  Where-Object { $_.CommandLine -and $_.CommandLine -like '*src\\server.js*' -and $_.CommandLine -like ('*' + $installDir + '*') } |");
             sb.AppendLine("  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
+            sb.AppendLine("Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |");
+            sb.AppendLine("  Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -and $_.CommandLine -like ('*' + $installDir + '*launch.ps1*') } |");
+            sb.AppendLine("  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
+            sb.AppendLine("Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |");
+            sb.AppendLine("  Where-Object { $_.Name -eq 'msedge.exe' -and $_.CommandLine -and $_.CommandLine -like ('*' + $dataDir + '*scc-edge-*') } |");
+            sb.AppendLine("  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
             sb.AppendLine("if (Test-Path $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }");
             sb.AppendLine("$desk = [Environment]::GetFolderPath('Desktop')");
             sb.AppendLine("$distPath = Join-Path $desk $distLnk");
@@ -389,21 +398,27 @@ namespace SmartCleanerSetup
 
                 string vbs = Path.Combine(installDir, "scripts", "SmartCleaner.vbs");
                 if (!File.Exists(vbs)) return;
+                string wscript = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wscript.exe");
                 Type t = Type.GetTypeFromProgID("WScript.Shell");
                 object shell = Activator.CreateInstance(t);
                 object shortcut = t.InvokeMember("CreateShortcut",
                     System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
                 shortcut.GetType().InvokeMember("TargetPath",
-                    System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { vbs });
+                    System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { wscript });
+                shortcut.GetType().InvokeMember("Arguments",
+                    System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { "\"" + vbs + "\"" });
                 shortcut.GetType().InvokeMember("WorkingDirectory",
                     System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { installDir });
                 shortcut.GetType().InvokeMember("Description",
                     System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { "Smart Cleaner (配布版)" });
-                string icon = Path.Combine(installDir, "public", "icon.ico");
+                shortcut.GetType().InvokeMember("WindowStyle",
+                    System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { 7 });
+                string icon = Path.Combine(installDir, "public", "icons", "app.ico");
+                if (!File.Exists(icon)) icon = Path.Combine(installDir, "public", "icon.ico");
                 if (File.Exists(icon))
                 {
                     shortcut.GetType().InvokeMember("IconLocation",
-                        System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { icon });
+                        System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { icon + ",0" });
                 }
                 shortcut.GetType().InvokeMember("Save",
                     System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);

@@ -267,7 +267,14 @@ $('btn-gdrive-connect').addEventListener('click', async () => {
         '調べるだけです',
         '無断でダウンロードしません',
       ]);
-      window.open(data.authUrl, '_blank', 'noopener,noreferrer');
+      if (data.desktopWindow) {
+        await api('/api/desktop/open-browser', {
+          method: 'POST',
+          body: JSON.stringify({ url: data.authUrl }),
+        });
+      } else {
+        window.open(data.authUrl, '_blank', 'noopener,noreferrer');
+      }
       return;
     }
     setCloudStatus(data.labelJa || '接続済み');

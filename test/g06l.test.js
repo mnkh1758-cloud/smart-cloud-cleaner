@@ -54,9 +54,9 @@ function isolateDb() {
   return { dbPath };
 }
 
-test('G06L: realOrganize false; phase GOAL-06-LIVE', () => {
+test('G06L: realOrganize false; phase GOAL-06-DESKTOP', () => {
   assert.equal(config.realOrganizeEnabled, false);
-  assert.match(config.phase, /GOAL-06/);
+  assert.match(config.phase, /GOAL-06-DESKTOP/);
 });
 
 test('G06L-A: SHA-256 hex+size → both_exact; MD5 → candidate; no SHA guess', () => {

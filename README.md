@@ -1,35 +1,42 @@
 # Smart Cleaner（かんたん写真・ファイル整理）
 
-Windows ローカルの重複整理アプリ。GOAL-06 LIVE FINAL では **実 Google OAuth 配線（client 設定時）・お試しモック分離・Drive メタデータ調査・セッション横断比較** まで。「どこを調べますか？」かんたん UI は維持。実データの削除・移動・改名・実整理はしません。GCP プロジェクト作成や資格情報なしの実 OAuth は行いません。
+Windows のローカルアプリ。デスクトップのアイコンから、URL 欄のない専用画面が開く。調べる場所を選ぶまで調査は始まらない。実データの削除・移動・改名・実整理はしない。
 
-## 起動（開発）
+Apple 版と Android 版はまだ作っていない。方針は `docs/ai-development/roadmap.md`。
+
+## 起動
+
+デスクトップの「Smart Cleaner」を押す。開発フォルダでは次でも同じ。
 
 ```bat
 scripts\SmartCleaner.vbs
 ```
 
-または:
+画面が開く前に、このアプリの内部サーバーだけが起動する。アドレスを自分で入力する必要はない。失敗したときは日本語の案内が出る。
 
-```bat
-npm start
-```
+開発用にコンソールへ出す場合だけ `npm start` を使う。
 
-かんたん画面: http://127.0.0.1:8787/  
-詳細画面: http://127.0.0.1:8787/admin.html
+## インストール
 
-## パッケージ（GOAL 05）
+利用者向けの短い説明は `INSTALL.txt`。
 
 ```bat
 npm run package
 ```
 
-出力（git 非追跡）: `dist\release\SmartCleaner-portable.zip` + `Install-SmartCleaner.ps1`  
-- PATH 上の Node が必要（同梱 runtime / `SmartCleaner_Setup.exe` は未完了・NOT RUN）
-- インストール先: `%LOCALAPPDATA%\Programs\SmartCleaner`
-- データ: `%LOCALAPPDATA%\SmartCleaner`（開発用 `SmartCloudCleaner` は上書きしない）
+出力（git には入れない）: `dist\release\SmartCleaner_Setup_Bundle.zip`  
+中の `SmartCleaner_Setup.exe` を実行する。Node.js の個別導入は不要。
+
+- プログラム: `%LOCALAPPDATA%\Programs\SmartCleaner`
+- データ: `%LOCALAPPDATA%\SmartCleaner`
+- 開発用 `SmartCloudCleaner` と、既存の「Smart Cleaner.lnk」は上書きしない
+- 配布版のアイコン名は「Smart Cleaner (配布版)」（チェックしたときだけ作成）
+- コード署名なし
+
+インストールの確認:
 
 ```bat
-npm run smoke:install
+npm run smoke:setup
 ```
 
 ## テスト
