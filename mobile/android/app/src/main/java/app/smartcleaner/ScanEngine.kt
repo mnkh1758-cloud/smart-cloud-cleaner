@@ -1,11 +1,17 @@
 package app.smartcleaner
 
+import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Bundle
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
+import java.io.FileInputStream
 import androidx.documentfile.provider.DocumentFile
 import app.smartcleaner.judgment.AHash
 import app.smartcleaner.judgment.Fact
@@ -13,23 +19,27 @@ import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 
 object ScanEngine {
-    const val MAX_FILES = 2000
-    private const val MAX_IMAGE_BYTES = 40 * 1024 * 1024
+    const val MAX_FILES = 10_000
+    private const val PAGE = 200
+    private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
-    data class Listed(val uris: List<Uri>, val capped: Boolean)
+    data class Listed(val uris: List<Uri>, val capped: Boolean, val unlistedFolders: Int = 0, val failed: Boolean = false)
     data class Item(val fact: Fact, val uri: Uri)
 
     fun listTree(context: Context, rootUri: Uri, cancelled: () -> Boolean): Listed? {
-        val root = DocumentFile.fromTreeUri(context, rootUri) ?: return Listed(emptyList(), false)
+        val root = DocumentFile.fromTreeUri(context, rootUri) ?: return Listed(emptyList(), false, failed = true)
         val out = ArrayList<Uri>()
+        val seen = HashSet<String>()
         val stack = ArrayDeque<DocumentFile>()
         stack.add(root)
         var capped = false
+        var unlisted = 0
+        var rootListed = false
         while (stack.isNotEmpty()) {
             if (cancelled()) return null
             val doc = stack.removeLast()
             if (doc.isFile) {
-                out.add(doc.uri)
+                if (seen.add(doc.uri.toString())) out.add(doc.uri)
                 if (out.size >= MAX_FILES) {
                     capped = true
                     break
@@ -39,22 +49,73 @@ object ScanEngine {
             val children = try {
                 doc.listFiles()
             } catch (_: Exception) {
-                emptyArray()
+                null
             }
+            if (children == null) {
+                if (!rootListed && doc.uri == root.uri) return Listed(emptyList(), false, failed = true)
+                unlisted += 1
+                continue
+            }
+            if (doc.uri == root.uri) rootListed = true
             for (child in children) stack.add(child)
         }
-        return Listed(out, capped)
+        if (!rootListed && out.isEmpty()) return Listed(emptyList(), false, failed = true)
+        return Listed(out, capped, unlisted, failed = false)
+    }
+
+    fun listLibrary(context: Context, cancelled: () -> Boolean): Listed? {
+        val uris = ArrayList<Uri>()
+        val seen = HashSet<String>()
+        return try {
+            if (!appendLibrary(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, uris, seen, cancelled)) return null
+            if (uris.size < MAX_FILES && !appendLibrary(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, uris, seen, cancelled)) {
+                return null
+            }
+            Listed(uris, uris.size >= MAX_FILES, failed = false)
+        } catch (_: SecurityException) {
+            Listed(emptyList(), false, failed = true)
+        } catch (_: Exception) {
+            Listed(emptyList(), false, failed = true)
+        }
+    }
+
+    private fun appendLibrary(context: Context, collection: Uri, uris: MutableList<Uri>, seen: MutableSet<String>, cancelled: () -> Boolean): Boolean {
+        var offset = 0
+        while (uris.size < MAX_FILES) {
+            if (cancelled()) return false
+            val args = Bundle().apply {
+                putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, PAGE)
+                putInt(android.content.ContentResolver.QUERY_ARG_OFFSET, offset)
+                putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.MediaColumns._ID} ASC")
+            }
+            val cursor = context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), args, null) ?: return true
+            var page = 0
+            cursor.use {
+                val idColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                while (it.moveToNext()) {
+                    page += 1
+                    val uri = ContentUris.withAppendedId(collection, it.getLong(idColumn))
+                    if (seen.add(uri.toString())) uris.add(uri)
+                    if (uris.size >= MAX_FILES) return true
+                }
+            }
+            if (page == 0) return true
+            offset += page
+        }
+        return true
     }
 
     fun inspect(context: Context, uris: List<Uri>, onProgress: (Int, Int, String) -> Unit, cancelled: () -> Boolean): List<Item>? {
         val items = ArrayList<Item>()
+        val seen = HashSet<String>()
         val total = uris.size
         for ((index, uri) in uris.withIndex()) {
             if (cancelled()) return null
+            if (!seen.add(uri.toString())) continue
             val (name, size) = meta(context, uri)
             onProgress(index, total, name)
             val id = index.toString()
-            if (isVirtual(context, uri)) {
+            if (blockBeforeRead(context, uri)) {
                 items.add(Item(Fact(id, name, size = size, readable = false), uri))
                 continue
             }
@@ -65,13 +126,28 @@ object ScanEngine {
                     mime.startsWith("video/") -> "video"
                     else -> "file"
                 }
-                val holdImage = kind == "image" && (size == null || size <= MAX_IMAGE_BYTES)
-                val opened = context.contentResolver.openInputStream(uri)
-                if (opened == null) {
+                val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+                if (descriptor == null) {
                     items.add(Item(Fact(id, name, size = size, readable = false, kind = kind), uri))
                     continue
                 }
-                val (sha, bytes) = opened.use { hashStream(it, holdImage) }
+                val hashed = descriptor.use { pfd ->
+                    val stat = Os.fstat(pfd.fileDescriptor)
+                    if (!OsConstants.S_ISREG(stat.st_mode)) return@use null
+                    val holdImage = kind == "image" && (size == null || size <= MAX_IMAGE_BYTES)
+                    hashStream(FileInputStream(pfd.fileDescriptor), holdImage, cancelled)
+                }
+                if (cancelled()) return null
+                if (hashed == null) {
+                    items.add(Item(Fact(id, name, size = size, readable = false, kind = kind), uri))
+                    continue
+                }
+                if (size != null && hashed.read != size) {
+                    items.add(Item(Fact(id, name, size = size, readable = false, kind = kind), uri))
+                    continue
+                }
+                val sha = hashed.sha
+                val bytes = hashed.bytes
                 var ahash: String? = null
                 var bucket: String? = null
                 var width: Int? = null
@@ -131,21 +207,26 @@ object ScanEngine {
         }
     }
 
-    private fun hashStream(input: java.io.InputStream, retain: Boolean): Pair<String, ByteArray?> {
+    private data class Hashed(val sha: String, val bytes: ByteArray?, val read: Long)
+
+    private fun hashStream(input: java.io.InputStream, retain: Boolean, cancelled: () -> Boolean): Hashed? {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(1024 * 1024)
         var held = if (retain) ByteArrayOutputStream() else null
+        var read = 0L
         while (true) {
+            if (cancelled()) return null
             val n = input.read(buffer)
             if (n < 0) break
             digest.update(buffer, 0, n)
+            read += n
             val bucket = held
             if (bucket != null) {
                 if (bucket.size() + n > MAX_IMAGE_BYTES) held = null
                 else bucket.write(buffer, 0, n)
             }
         }
-        return digestHex(digest) to held?.toByteArray()
+        return Hashed(digestHex(digest), held?.toByteArray(), read)
     }
 
     private fun digestHex(digest: MessageDigest): String {
@@ -177,14 +258,15 @@ object ScanEngine {
         return name to size
     }
 
-    private fun isVirtual(context: Context, uri: Uri): Boolean {
+    private fun blockBeforeRead(context: Context, uri: Uri): Boolean {
+        if (!DocumentsContract.isDocumentUri(context, uri)) return false
         return try {
             context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use { cursor ->
-                if (!cursor.moveToFirst() || cursor.isNull(0)) return false
+                if (!cursor.moveToFirst() || cursor.isNull(0)) return true
                 cursor.getInt(0) and DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT != 0
-            } ?: false
+            } ?: true
         } catch (_: Exception) {
-            false
+            true
         }
     }
 }

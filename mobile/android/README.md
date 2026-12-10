@@ -8,6 +8,6 @@
 
 生成物（git には入れない）:
 
-`dist/release/android/SmartCleaner-0.11.0-debug.apk`
+`dist/release/android/SmartCleaner-0.11.1-debug.apk`
 
 入れ方は、APK を開き、不明なアプリのインストールを許可してから Smart Cleaner のアイコンを押します。

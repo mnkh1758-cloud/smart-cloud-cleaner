@@ -1,8 +1,12 @@
 package app.smartcleaner
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.content.ContextCompat
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -78,8 +82,22 @@ fun SmartCleanerApp(model: CleanerModel = viewModel()) {
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) model.onFolder(uri)
     }
+    val context = LocalContext.current
+    val photoPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.values.any { it }) model.onDeviceLibrary()
+        else model.notice = "写真を調べる許可が必要です。設定で許可してから、もう一度お試しください。写真やファイルは変更していません。"
+    }
     val openPhotos = {
         photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+    }
+    val openLibrary = {
+        val needed = if (Build.VERSION.SDK_INT >= 33) {
+            arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        val granted = needed.any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+        if (granted) model.onDeviceLibrary() else photoPermission.launch(needed)
     }
     val openFolder = { folder.launch(null) }
     val density = LocalDensity.current
@@ -94,7 +112,8 @@ fun SmartCleanerApp(model: CleanerModel = viewModel()) {
         ) {
             Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), color = Page) {
                 when (model.step) {
-                    Step.Home -> HomeScreen(model, openPhotos, openFolder)
+                    Step.Home -> HomeScreen(model, { model.step = Step.PhotoChoice }, openFolder)
+                    Step.PhotoChoice -> PhotoChoiceScreen(model, openPhotos, openLibrary)
                     Step.Cloud -> CloudScreen(model)
                     Step.Help -> HelpScreen(model)
                     Step.Settings -> SettingsScreen(model)
@@ -192,6 +211,25 @@ private fun ChoiceCard(title: String, caption: String, icon: androidx.compose.ui
             Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(caption, fontSize = 16.sp)
         }
+    }
+}
+
+@Composable
+private fun PhotoChoiceScreen(model: CleanerModel, openPhotos: () -> Unit, openLibrary: () -> Unit) {
+    ScreenColumn {
+        Text("写真・動画を調べる", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+        Text("選んだものだけを調べます。起動しただけでは調べません。", fontSize = 18.sp)
+        if (model.notice.isNotBlank()) Notice(model.notice)
+        Button(onClick = openPhotos, modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
+            Text("写真を選ぶ", fontSize = 22.sp)
+        }
+        Text("選択画面では、一度に選べる枚数に端末の上限があります。", fontSize = 16.sp)
+        Button(onClick = openLibrary, modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)) {
+            Text("この端末の写真をまとめて調べる", fontSize = 22.sp)
+        }
+        Text("許可した写真を、1万件まで内部で分けて調べます。残りは未調査です。", fontSize = 16.sp)
+        Notice("調べるだけなので、写真やファイルは消えません。")
+        HomeButton(model)
     }
 }
 
@@ -326,6 +364,8 @@ private fun ResultsScreen(model: CleanerModel) {
     ScreenColumn {
         Text("結果", fontSize = 32.sp, fontWeight = FontWeight.Bold)
         Notice("写真やファイルは消していません。")
+        if (model.capped) Text("上限まで調べました。残りは未調査です。", fontSize = 18.sp)
+        if (model.decodeMissed > 0) Text("見た目の特徴が取れなかった写真が${model.decodeMissed}件あります。同じ内容の判定とは別です。", fontSize = 18.sp)
         if (found == null) {
             Text("結果がありません。", fontSize = 20.sp)
         } else if (found.exact.isEmpty() && found.visual.isEmpty() && found.similar.isEmpty() && found.large.isEmpty() && found.unreadable.isEmpty()) {

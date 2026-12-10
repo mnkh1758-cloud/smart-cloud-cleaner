@@ -1,0 +1,76 @@
+name: apple-simulator
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "mobile/apple/**"
+      - ".github/workflows/apple-simulator.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: xcodebuild -version
+      - name: Build for iOS Simulator
+        run: >
+          xcodebuild
+          -project mobile/apple/SmartCleaner.xcodeproj
+          -scheme SmartCleaner
+          -destination 'generic/platform=iOS Simulator'
+          -configuration Debug
+          CODE_SIGNING_ALLOWED=NO
+          build
+      - name: Choose simulators
+        id: sims
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
+          data = json.loads(raw)
+          def pick(prefix):
+              for runtime, devices in data.get("devices", {}).items():
+                  if "iOS" not in runtime:
+                      continue
+                  for device in devices:
+                      if device.get("isAvailable") and device.get("name", "").startswith(prefix):
+                          return device["name"]
+              return ""
+          iphone = pick("iPhone")
+          ipad = pick("iPad")
+          if not iphone or not ipad:
+              raise SystemExit(f"missing simulator iphone={iphone!r} ipad={ipad!r}")
+          path = os_path = None
+          import os
+          out = os.environ["GITHUB_OUTPUT"]
+          with open(out, "a", encoding="utf-8") as handle:
+              handle.write(f"iphone={iphone}\n")
+              handle.write(f"ipad={ipad}\n")
+          print(iphone)
+          print(ipad)
+          PY
+      - name: Test on iPhone
+        run: >
+          xcodebuild
+          -project mobile/apple/SmartCleaner.xcodeproj
+          -scheme SmartCleaner
+          -destination "platform=iOS Simulator,name=${{ steps.sims.outputs.iphone }}"
+          -configuration Debug
+          CODE_SIGNING_ALLOWED=NO
+          test
+      - name: Test on iPad
+        run: >
+          xcodebuild
+          -project mobile/apple/SmartCleaner.xcodeproj
+          -scheme SmartCleaner
+          -destination "platform=iOS Simulator,name=${{ steps.sims.outputs.ipad }}"
+          -configuration Debug
+          -only-testing:SmartCleanerUITests
+          CODE_SIGNING_ALLOWED=NO
+          test

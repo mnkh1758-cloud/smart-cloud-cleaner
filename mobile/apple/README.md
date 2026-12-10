@@ -1,9 +1,9 @@
 # Apple版（iPhone / iPad）
 
-このフォルダは、かんたん画面と同じ操作のソースです。
+Xcode プロジェクトは `SmartCleaner.xcodeproj` です。表示名は Smart Cleaner、Bundle ID は `app.smartcleaner.ios`、対象は iOS 17 以上の iPhone と iPad です。
 
-この Windows 開発機には Mac も Xcode も Apple Developer アカウントもありません。ここではビルドしていません。シミュレーターも実機も未実施です。インストールできるアプリとしては未完成です。
+写真は、利用者が選んだものか、許可したライブラリだけを調べます。iCloud 上だけの原本は `isNetworkAccessAllowed = false` で取得せず、開けなかったものは未調査にします。フォルダは、利用者が選んだ場所だけを読みます。クラウド上にあって端末に無いファイルはダウンロードしません。
 
-Mac で続けるときは、Xcode で iOS 17 以上の App を新規作成し、`SmartCleaner` フォルダの Swift ファイルを追加します。表示名は Smart Cleaner、説明文は「選んだ写真の同じファイルを調べます。写真は消しません。」です。
+この開発機には Mac がありません。ビルドは公開リポジトリの標準 macOS ランナー（無料）で、シミュレーター向けに行います。署名は無効です。この成果物は iPhone 本体にはインストールできません。
 
-実データの削除機能はありません。iCloud 上だけの原本を落とさずに済むことは、ここで確認できていません。
+実機に入れるには、Apple Developer Program（年額 99 米ドル）か、本人の Mac と無料の Apple アカウントによる開発用インストールが必要です。パスワードや鍵はリポジトリに置きません。

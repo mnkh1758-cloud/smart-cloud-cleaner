@@ -62,6 +62,20 @@ class GroupingTest {
     }
 
     @Test
+    fun oneThousandFactsStillGroupAcrossTheWholeList() {
+        val shared = "ab".repeat(32)
+        val files = (0 until 1000).map { index ->
+            val sha = if (index < 2) shared else index.toString(16).padStart(64, '0')
+            Fact(index.toString(), if (index == 0) "a.jpg" else "file-$index.jpg", size = 10, sha256 = sha)
+        }
+        val report = Grouping.groupFindings(files)
+        val exact = report.exact.filter { it.sha256 == shared }
+        assertEquals(1, exact.size)
+        assertEquals("0", exact[0].keepId)
+        assertEquals(10L, exact[0].theoreticalExtraBytes)
+    }
+
+    @Test
     fun distantSizesAreNotSimilar() {
         val report = Grouping.groupFindings(
             listOf(

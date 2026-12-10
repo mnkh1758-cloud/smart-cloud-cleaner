@@ -1,3 +1,7 @@
+# テスト結果（GOAL 07 FINAL）
+
+2026-12-10: Android 0.11.1 の判定ユニットテストは 5 passed / 0 failed。デバッグ APK をビルドした。エミュレーターと実機は **NOT RUN**。Apple の Xcode プロジェクトを追加し、署名なしのシミュレータービルドは GitHub Actions の標準 macOS ランナーで行う。実機用の署名済みファイルは作っていない。70〜80代の本人による利用テストは **NOT RUN**。実整理は無効。
+
 # テスト結果（GOAL 07 読み取り専用）
 
 2026-12-10: Windows の `npm test` は **96 passed / 0 failed**。Android の判定ユニットテストは 4 passed / 0 failed。デバッグ APK はビルドできた。エミュレーターと実機は **NOT RUN**。Apple のビルドは Mac が無いため **BLOCKED**。70〜80代の本人による利用テストは **NOT RUN**。実整理は無効。

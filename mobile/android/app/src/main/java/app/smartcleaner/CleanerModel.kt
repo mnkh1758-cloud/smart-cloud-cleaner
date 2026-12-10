@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class Step { Home, Cloud, Help, Settings, History, Confirm, Progress, Results, Compare }
+enum class Step { Home, PhotoChoice, Cloud, Help, Settings, History, Confirm, Progress, Results, Compare }
 
 data class ProgressView(val place: String, val done: Int, val total: Int?, val message: String, val elapsedMs: Long)
 
@@ -48,6 +48,7 @@ class CleanerModel(app: Application) : AndroidViewModel(app) {
     var history by mutableStateOf(loadHistory())
     var names by mutableStateOf(listOf<String>())
     var selectedCount by mutableStateOf(0)
+    var decodeMissed by mutableStateOf(0)
 
     private var uris: List<Uri> = emptyList()
     private var uriById: Map<String, Uri> = emptyMap()
@@ -108,7 +109,8 @@ class CleanerModel(app: Application) : AndroidViewModel(app) {
             }
             ticker?.cancel()
             if (!isActive) return@launch
-            if (listed == null) {
+            if (listed == null) return@launch
+            if (listed.failed || (listed.uris.isEmpty() && listed.unlistedFolders > 0)) {
                 notice = "このフォルダを調べられませんでした。別のフォルダを選んでください。写真やファイルは変更していません。"
                 step = Step.Home
                 return@launch
@@ -117,8 +119,48 @@ class CleanerModel(app: Application) : AndroidViewModel(app) {
             selectedCount = listed.uris.size
             capped = listed.capped
             names = listed.uris.take(5).map { displayName(it) }
-            if (uris.isEmpty()) {
-                notice = "このフォルダには調べられるファイルがありませんでした。別のフォルダを選んでください。写真やファイルは変更していません。"
+            notice = when {
+                uris.isEmpty() -> "このフォルダには調べられるファイルがありませんでした。別のフォルダを選んでください。写真やファイルは変更していません。"
+                listed.unlistedFolders > 0 -> "一部のフォルダは開けませんでした。開けた分だけを調べます。写真やファイルは変更していません。"
+                else -> ""
+            }
+            step = Step.Confirm
+        }
+    }
+
+    fun onDeviceLibrary() {
+        val app = getApplication<Application>()
+        place = "この端末の写真・動画"
+        notice = ""
+        step = Step.Progress
+        beginTicker(place)
+        progress = ProgressView(place, 0, null, "写真の一覧を確認しています", 0)
+        job?.cancel()
+        job = viewModelScope.launch {
+            val listed = try {
+                withContext(Dispatchers.IO) { ScanEngine.listLibrary(app) { !isActive } }
+            } catch (_: CancellationException) {
+                return@launch
+            } catch (_: Exception) {
+                null
+            }
+            ticker?.cancel()
+            if (!isActive) return@launch
+            if (listed == null || listed.failed) {
+                notice = "この端末の写真を調べられませんでした。許可を確認して、もう一度お試しください。写真やファイルは変更していません。"
+                step = Step.Home
+                return@launch
+            }
+            uris = listed.uris
+            selectedCount = listed.uris.size
+            capped = listed.capped
+            names = listed.uris.take(5).map { displayName(it) }
+            notice = if (uris.isEmpty()) {
+                "調べられる写真がありませんでした。写真やファイルは変更していません。"
+            } else if (listed.capped) {
+                "一度に調べる上限の1万件までです。残りは未調査です。"
+            } else {
+                ""
             }
             step = Step.Confirm
         }
@@ -169,6 +211,7 @@ class CleanerModel(app: Application) : AndroidViewModel(app) {
             }
             facts = inspected.map { it.fact }
             uriById = inspected.associate { it.fact.id to it.uri }
+            decodeMissed = facts.count { it.kind == "image" && it.readable && it.ahash == null }
             val found = Grouping.groupFindings(facts)
             report = found
             rememberHistory(found)
