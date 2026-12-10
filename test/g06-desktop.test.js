@@ -13,6 +13,23 @@ function read(rel) {
   return fs.readFileSync(path.join(ROOT, rel), 'utf8');
 }
 
+test('G06-DESKTOP: easy home is three actions and does not delete', () => {
+  const html = read('public/index.html');
+  assert.match(html, /写真・動画を調べる/);
+  assert.match(html, /フォルダ・書類を調べる/);
+  assert.match(html, /クラウドを調べる/);
+  assert.match(html, /調べるだけなので、写真やファイルは消えません。/);
+  assert.match(html, /文字の大きさ/);
+  assert.match(html, /調査を中断する/);
+  assert.match(html, /Googleドライブ/);
+  assert.match(html, /OneDrive/);
+  assert.doesNotMatch(html, /削除する/);
+  const easy = read('public/easy.js');
+  assert.match(easy, /scc-text-size/);
+  assert.match(easy, /似ている写真（参考・未確定）/);
+  assert.doesNotMatch(easy, /同じ内容（SHA）/);
+});
+
 test('G06-DESKTOP: realOrganize stays off and phase is desktop', () => {
   assert.equal(config.realOrganizeEnabled, false);
   assert.equal(config.phase, 'GOAL-06-DESKTOP');

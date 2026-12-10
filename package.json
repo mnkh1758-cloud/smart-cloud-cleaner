@@ -1,6 +1,6 @@
 {
   "name": "smart-cloud-cleaner",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Smart Cleaner — Windows desktop window (GOAL 06 DESKTOP)",
   "private": true,
   "type": "module",

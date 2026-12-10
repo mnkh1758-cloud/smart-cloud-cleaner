@@ -8,28 +8,60 @@
   <link rel="stylesheet" href="/easy.css" />
 </head>
 <body>
+  <a class="skip" href="#main">本文へ</a>
   <div class="shell">
     <header class="top">
       <div class="brand-block">
         <p class="brand">Smart Cleaner</p>
         <p class="tagline">かんたん写真・ファイル整理</p>
       </div>
-      <a class="detail-link" href="/admin.html">くわしく見る（詳細）</a>
+      <button type="button" class="btn-lg" id="btn-header-home">ホームへ戻る</button>
     </header>
 
-    <main>
+    <main id="main">
       <section class="hero-panel" id="step-home">
+        <p class="step-label">手順 1</p>
         <h1 class="hero-title">どこを調べますか？</h1>
-        <p class="hero-lead">好きな場所を選ぶだけです。勝手に消しません。PC全体は調べません。</p>
-        <div class="place-grid" id="place-grid">
+        <p class="safety-line" id="home-safety">調べるだけなので、写真やファイルは消えません。</p>
+        <div class="first-help" id="first-help">
+          <p><strong>使い方は3つだけです。</strong></p>
+          <ol>
+            <li>調べる場所を選ぶ</li>
+            <li>内容を確認して、調べはじめる</li>
+            <li>結果を見る</li>
+          </ol>
+          <button type="button" class="btn-lg" id="btn-dismiss-help">閉じる</button>
+        </div>
+        <div class="place-grid">
+          <button type="button" class="place-card place-card-main" data-place="photos">
+            <span class="place-mark" aria-hidden="true">写真</span>
+            <span class="place-title">写真・動画を調べる</span>
+            <span class="place-desc">選んだフォルダの写真と動画を調べます</span>
+          </button>
           <button type="button" class="place-card" data-place="folder">
-            <span class="place-title">フォルダ</span>
-            <span class="place-desc">パソコンのフォルダを選んで調べます</span>
+            <span class="place-mark" aria-hidden="true">書類</span>
+            <span class="place-title">フォルダ・書類を調べる</span>
+            <span class="place-desc">選んだフォルダの中だけを調べます。USB メモリもフォルダとして選べます</span>
           </button>
-          <button type="button" class="place-card" data-place="files">
-            <span class="place-title">ファイル</span>
-            <span class="place-desc">選んだファイルどうしだけを比べます</span>
+          <button type="button" class="place-card" data-place="cloud">
+            <span class="place-mark" aria-hidden="true">雲</span>
+            <span class="place-title">クラウドを調べる</span>
+            <span class="place-desc">OneDrive と Googleドライブ。つながっていないものは未接続と出ます</span>
           </button>
+        </div>
+        <div class="minor-actions">
+          <button type="button" class="btn-lg" id="btn-last">前回と同じ場所を調べる</button>
+          <button type="button" class="btn-lg" id="btn-history">調査履歴</button>
+          <button type="button" class="btn-lg" id="btn-help">使い方</button>
+          <button type="button" class="btn-lg" id="btn-settings">設定</button>
+        </div>
+      </section>
+
+      <section class="panel hidden" id="step-cloud-pick">
+        <p class="step-label">クラウド</p>
+        <h2>どの場所を調べますか？</h2>
+        <p class="safety-line">調べるだけです。無断でダウンロードしません。未接続のものは使えません。</p>
+        <div class="place-grid">
           <button type="button" class="place-card" data-place="onedrive">
             <span class="place-title">OneDrive</span>
             <span class="place-desc">OneDrive のフォルダを選んで調べます</span>
@@ -39,20 +71,14 @@
             <span class="place-desc">調べるだけ。つながっていないときは「未接続」</span>
             <span class="place-badge" id="gdrive-badge">未接続</span>
           </button>
-          <button type="button" class="place-card" data-place="usb">
-            <span class="place-title">USB</span>
-            <span class="place-desc">USB メモリなどのフォルダを選びます</span>
-          </button>
           <button type="button" class="place-card" data-place="compare-od-gd" id="place-compare">
             <span class="place-title">ワンドライブとGoogleドライブを比べる</span>
             <span class="place-desc">調べるだけ。無断でダウンロードしません</span>
           </button>
         </div>
-        <p class="soft future">Google フォト … 将来の予定です</p>
-        <p class="soft safety-line" id="cloud-safety">調べるだけです。勝手に消しません。無断でダウンロードしません。</p>
-        <div class="cta-row wrap">
-          <button type="button" class="btn-lg" id="btn-use-testdata">テスト用フォルダで試す</button>
-          <button type="button" class="btn-lg" id="btn-find-similar">このファイルに似たものを探す</button>
+        <p class="soft future">Google フォトは将来の予定です。いまは使えません。</p>
+        <div class="cta-row">
+          <button type="button" class="btn-lg" id="btn-cloud-pick-back">ホームへ戻る</button>
         </div>
       </section>
 
@@ -67,14 +93,53 @@
           <button type="button" class="btn-lg" id="btn-gdrive-disconnect">切断する</button>
           <button type="button" class="btn-lg" id="btn-gdrive-survey">調べる</button>
           <button type="button" class="btn-lg" id="btn-cloud-compare">比べる</button>
-          <button type="button" class="btn-lg" id="btn-cloud-back">もどる</button>
+          <button type="button" class="btn-lg" id="btn-cloud-back">ホームへ戻る</button>
         </div>
-        <label class="soft" for="gdrive-folder-id">調べるフォルダ（任意・お試しは空でOK）</label>
-        <input type="text" id="gdrive-folder-id" class="text-input" placeholder="フォルダID（空＝ルート／お試し）" autocomplete="off" />
+        <label class="soft" for="gdrive-folder-id">調べるフォルダ（空でも進めます）</label>
+        <input type="text" id="gdrive-folder-id" class="text-input" placeholder="フォルダの番号（空でもよい）" autocomplete="off" />
         <p class="soft">削除・移行ボタンはありません。実データの整理は無効です。無断でダウンロードしません。</p>
       </section>
 
+      <section class="panel hidden" id="step-help">
+        <h2>使い方</h2>
+        <ol class="help-steps">
+          <li><strong>調べる場所を選ぶ。</strong> 写真、フォルダ、クラウドのどれかを押します。</li>
+          <li><strong>範囲を確認して調べる。</strong> 選んだ場所だけを見ます。パソコン全体は調べません。</li>
+          <li><strong>結果を見る。</strong> 同じファイルと、似ている写真は別々に出ます。</li>
+        </ol>
+        <p class="safety-line">調べるだけなので、写真やファイルは消えません。</p>
+        <div class="cta-row wrap">
+          <button type="button" class="btn-lg" id="btn-use-testdata">テスト用フォルダで試す</button>
+          <button type="button" class="btn-lg" id="btn-find-similar">このファイルに似たものを探す</button>
+          <button type="button" class="btn-lg" id="btn-help-back">ホームへ戻る</button>
+        </div>
+      </section>
+
+      <section class="panel hidden" id="step-history">
+        <h2>調査履歴</h2>
+        <div id="history-list"></div>
+        <div class="cta-row">
+          <button type="button" class="btn-lg" id="btn-history-back">ホームへ戻る</button>
+        </div>
+      </section>
+
+      <section class="panel hidden" id="step-settings">
+        <h2>設定</h2>
+        <fieldset class="text-size">
+          <legend>文字の大きさ</legend>
+          <label><input type="radio" name="text-size" value="standard" /> 標準</label>
+          <label><input type="radio" name="text-size" value="large" /> 大きい</label>
+          <label><input type="radio" name="text-size" value="xlarge" /> 特大</label>
+        </fieldset>
+        <p class="soft">このパソコンの中だけに保存します。Windows の文字拡大にも沿います。</p>
+        <p><a class="detail-link" href="/admin.html">くわしい画面を開く</a></p>
+        <div class="cta-row">
+          <button type="button" class="btn-lg" id="btn-settings-back">ホームへ戻る</button>
+        </div>
+      </section>
+
       <section class="panel hidden" id="step-select">
+        <p class="step-label">手順 1</p>
         <h2 id="select-title">調べる場所を選びます</h2>
         <p class="soft" id="select-hint">ボタンを押すと、Windows の選択画面が開きます。</p>
         <div class="cta-row wrap">
@@ -83,65 +148,74 @@
           <button type="button" class="btn-lg" id="btn-pick-ref">基準のファイルを選ぶ</button>
           <button type="button" class="btn-lg" id="btn-add-folder">フォルダを追加</button>
         </div>
-        <div
-          class="dropzone"
-          id="dropzone"
-          tabindex="0"
-          aria-label="ここにフォルダやファイルをドロップ"
-        >
-          ここへドラッグ＆ドロップしても選べます
+        <div class="dropzone" id="dropzone" tabindex="0" aria-label="ここにフォルダやファイルをドロップ">
+          ここへドラッグしても選べます
         </div>
         <div class="chosen" id="chosen-list"></div>
-        <div class="cta-row">
+        <div class="cta-row wrap">
           <button type="button" class="btn-xl primary" id="btn-confirm" disabled>この内容で進む</button>
-          <button type="button" class="btn-lg" id="btn-back-home">もどる</button>
+          <button type="button" class="btn-lg" id="btn-back-home">ホームへ戻る</button>
         </div>
       </section>
 
       <section class="panel hidden" id="step-confirm">
-        <h2>これでよろしいですか？</h2>
+        <p class="step-label">手順 2</p>
+        <h2>この範囲を調べますか？</h2>
         <div class="confirm-box" id="confirm-box"></div>
+        <p class="safety-line">調べるだけです。写真やファイルは消えません。</p>
         <label class="consent-row hidden" id="consent-row">
           <input type="checkbox" id="chk-content-consent" />
-          <span>選んだ場所の<strong>中身</strong>も調べてよい（この回だけ・オンライン専用は除く）</span>
+          <span>選んだ場所の中身も調べてよい（この回だけ。クラウド上だけのファイルは除く）</span>
         </label>
-        <div class="cta-row">
+        <div class="cta-row wrap">
           <button type="button" class="btn-xl primary" id="btn-run">調べはじめる</button>
           <button type="button" class="btn-lg" id="btn-back-select">選びなおす</button>
         </div>
       </section>
 
       <section class="panel hidden" id="step-progress">
-        <h2>調べています…</h2>
+        <p class="step-label">調べています</p>
+        <h2>いま調べています</h2>
+        <p class="progress-place" id="progress-place">場所を確認しています</p>
         <div class="progress-track" aria-hidden="true">
           <div class="progress-bar" id="progress-bar"></div>
         </div>
-        <p class="progress-msg" id="progress-msg">準備中</p>
-        <div class="cta-row">
-          <button type="button" class="btn-lg warn" id="btn-cancel">やめる</button>
+        <p class="progress-msg" id="progress-msg" aria-live="polite">準備しています</p>
+        <p class="progress-elapsed" id="progress-elapsed">経過時間: 0分0秒</p>
+        <p class="soft" id="progress-safe">中断しても、写真やファイルは消えません。ここまでの記録は残します。残り時間は出しません。</p>
+        <div class="cta-row wrap">
+          <button type="button" class="btn-lg warn" id="btn-cancel">調査を中断する</button>
+          <button type="button" class="btn-lg" id="btn-progress-home">ホームへ戻る</button>
         </div>
       </section>
 
       <section class="panel hidden" id="step-results">
-        <h2>結果</h2>
+        <p class="step-label">手順 3</p>
+        <h2>結果を見る</h2>
+        <p class="safety-line">まだ何も消していません。似ている写真の容量は、消してよい量ではありません。</p>
         <div class="summary-cards" id="result-summary"></div>
         <div class="result-groups" id="result-groups"></div>
         <div class="compare hidden" id="compare">
           <h3>ならべて見る</h3>
           <div class="compare-row">
             <figure>
-              <img id="compare-a" alt="左の画像" />
+              <img id="compare-a" alt="左の写真" />
               <figcaption id="compare-a-cap"></figcaption>
             </figure>
             <figure>
-              <img id="compare-b" alt="右の画像" />
+              <img id="compare-b" alt="右の写真" />
               <figcaption id="compare-b-cap"></figcaption>
             </figure>
           </div>
+          <div class="cta-row wrap">
+            <button type="button" class="btn-lg" id="compare-prev">前の写真</button>
+            <button type="button" class="btn-lg" id="compare-next">次の写真</button>
+            <button type="button" class="btn-lg" id="compare-zoom">写真を大きく見る</button>
+          </div>
         </div>
         <div class="protect-box">
-          <h3>守る（消さない）</h3>
-          <p class="soft">大切なファイルの場所を登録できます。消す機能はありません。</p>
+          <h3>大切なファイル（消さない）</h3>
+          <p class="soft">守る場所を登録できます。消す機能はありません。</p>
           <div class="cta-row wrap">
             <input type="text" id="protect-path" class="field" placeholder="守るフォルダやファイルの場所" />
             <input type="text" id="protect-label" class="field narrow" placeholder="メモ（任意）" />
@@ -151,7 +225,7 @@
         </div>
         <div class="history-box" id="history-box"></div>
         <div class="cta-row wrap">
-          <button type="button" class="btn-xl primary" id="btn-again">もういちど調べる</button>
+          <button type="button" class="btn-xl primary" id="btn-again">ホームへ戻る</button>
         </div>
         <p class="soft" id="history-note"></p>
       </section>

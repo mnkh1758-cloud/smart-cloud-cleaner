@@ -13,7 +13,49 @@ const state = {
   oneDriveRoot: '',
   lastScanRunId: null,
   googleDrive: null,
+  history: null,
+  progressStarted: 0,
+  comparePairs: [],
+  compareIndex: 0,
+  watchResults: false,
 };
+
+const TEXT_KEY = 'scc-text-size';
+const HELP_KEY = 'scc-help-seen';
+
+function applyTextSize(size) {
+  const allowed = ['standard', 'large', 'xlarge'];
+  const next = allowed.includes(size) ? size : 'standard';
+  document.documentElement.dataset.text = next;
+  try {
+    localStorage.setItem(TEXT_KEY, next);
+  } catch {
+    /* private mode */
+  }
+  for (const input of document.querySelectorAll('input[name="text-size"]')) {
+    input.checked = input.value === next;
+  }
+}
+
+try {
+  applyTextSize(localStorage.getItem(TEXT_KEY) || 'standard');
+} catch {
+  applyTextSize('standard');
+}
+
+function tell(err, extra) {
+  const raw = String(err && err.message ? err.message : err || '');
+  let lead = '操作を完了できませんでした。';
+  if (/failed to fetch|network|ECONNREFUSED|internet/i.test(raw)) {
+    lead = 'インターネットに接続できませんでした。接続を確認して、もう一度お試しください。';
+  } else if (/フォルダ|ENOENT|not found|調べられ/i.test(raw)) {
+    lead = 'このフォルダを調べられませんでした。別のフォルダを選んでください。';
+  } else if (raw && !/^[A-Z0-9_]+$/.test(raw)) {
+    lead = raw;
+  }
+  const tail = extra || '写真やファイルは消えていません。ホームへ戻って、もう一度場所を選んでください。';
+  alert(`${lead}\n${tail}`);
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -92,7 +134,11 @@ function configureSelectUi() {
   $('btn-add-folder').style.display = needsFolder ? '' : 'none';
   $('btn-pick-files').style.display = needsFiles ? '' : 'none';
   $('btn-pick-ref').style.display = needsRef ? '' : 'none';
-  if (mode === 'A') {
+  if (mode === 'A' && state.place === 'photos') {
+    $('select-title').textContent = '写真や動画のフォルダを選んでください';
+    $('select-hint').textContent =
+      '選んだフォルダの中だけを調べます。同じファイルと似ている写真は自動で分けます。';
+  } else if (mode === 'A') {
     $('select-title').textContent = 'フォルダを選んでください';
     $('select-hint').textContent =
       '1つ以上のフォルダを選べます。選んだフォルダの中だけを調べます。';
@@ -115,6 +161,10 @@ function enterPlace(place) {
   state.folders = [];
   state.files = [];
   state.reference = null;
+  if (place === 'cloud') {
+    show('step-cloud-pick');
+    return;
+  }
   if (place === 'googledrive') {
     openGoogleDrivePanel();
     return;
@@ -125,7 +175,7 @@ function enterPlace(place) {
   }
   if (place === 'files') {
     state.modeId = 'C';
-  } else if (place === 'folder' || place === 'onedrive' || place === 'usb') {
+  } else if (place === 'photos' || place === 'folder' || place === 'onedrive' || place === 'usb') {
     state.modeId = 'A';
   }
   configureSelectUi();
@@ -169,7 +219,7 @@ async function openGoogleDrivePanel() {
     setGdriveBadge(data.labelJa || '未接続', data.connected === true);
     show('step-cloud');
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 }
 
@@ -236,7 +286,7 @@ async function openCrossComparePanel() {
     renderCompareSummary(data);
   } catch (err) {
     setCloudStatus('未確認');
-    alert(String(err.message || err));
+    tell(err);
   }
 }
 
@@ -286,7 +336,7 @@ $('btn-gdrive-connect').addEventListener('click', async () => {
     ]);
   } catch (err) {
     setCloudStatus('未接続');
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -308,7 +358,7 @@ $('btn-gdrive-trial').addEventListener('click', async () => {
     ]);
   } catch (err) {
     setCloudStatus('未接続');
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -323,7 +373,7 @@ $('btn-gdrive-disconnect').addEventListener('click', async () => {
     $('cloud-compare-box').classList.add('hidden');
     $('cloud-compare-box').innerHTML = '';
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -349,7 +399,7 @@ $('btn-gdrive-survey').addEventListener('click', async () => {
     }
   } catch (err) {
     setCloudStatus('未確認');
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -370,22 +420,11 @@ async function boot() {
   const modes = await api('/api/modes');
   state.modes = modes.modes || [];
 
-  const hist = dash.history;
-  if (hist?.lastTargets) {
+  state.history = dash.history || { lastTargets: null, jobs: [] };
+  renderHistory();
+  if (state.history.lastTargets) {
     $('history-note').textContent =
-      '前回選んだ場所の記録があります。もういちど調べるときは、また確認画面が出ます。';
-  }
-  if (hist?.jobs?.length) {
-    $('history-box').innerHTML =
-      '<h3>最近の調べ</h3><ul class="plain-list">' +
-      hist.jobs
-        .slice(0, 5)
-        .map(
-          (j) =>
-            `<li>${escapeHtml(j.at || '')} — ${escapeHtml(j.message || j.error || '')}</li>`,
-        )
-        .join('') +
-      '</ul>';
+      '前回の場所は「前回と同じ場所を調べる」から開けます。始める前に、もう一度確認します。';
   }
 
   // Testdata-only deep links for UI screenshots / demos (never real folders)
@@ -441,13 +480,92 @@ for (const btn of document.querySelectorAll('.place-card')) {
   btn.addEventListener('click', () => enterPlace(btn.dataset.place));
 }
 
-$('btn-back-home').addEventListener('click', () => show('step-home'));
+function goHome() {
+  show('step-home');
+}
+
+function renderHistory() {
+  const jobs = state.history?.jobs || [];
+  const last = state.history?.lastTargets;
+  const places = []
+    .concat(last?.folders || [])
+    .concat(last?.files || []);
+  const lastLine = places.length
+    ? `<p>前回の場所: ${places.map((p) => escapeHtml(p)).join('、')}</p>`
+    : '<p>前回の場所はまだありません。</p>';
+  const list = jobs.length
+    ? `<ul class="plain-list">${jobs
+        .slice(0, 8)
+        .map(
+          (j) =>
+            `<li>${escapeHtml(j.at || '')} — ${escapeHtml(j.message || j.error || '調べました')}</li>`,
+        )
+        .join('')}</ul>`
+    : '<p class="soft">調査履歴はまだありません。</p>';
+  $('history-list').innerHTML = lastLine + list;
+  $('history-box').innerHTML = `<h3>最近の調べ</h3>${list}`;
+}
+
+function replayLast() {
+  const last = state.history?.lastTargets;
+  const places = []
+    .concat(last?.folders || [])
+    .concat(last?.files || []);
+  if (!last || !places.length) {
+    tell(
+      new Error('前回調べた場所はまだありません。'),
+      'まず「写真・動画を調べる」か「フォルダ・書類を調べる」を押してください。',
+    );
+    return;
+  }
+  state.modeId = last.modeId || 'A';
+  state.place = 'folder';
+  state.folders = [...(last.folders || [])];
+  state.files = [...(last.files || [])];
+  state.reference = last.reference || null;
+  configureSelectUi();
+  renderChosen();
+  $('btn-confirm').click();
+}
+
+$('btn-back-home').addEventListener('click', goHome);
+$('btn-header-home').addEventListener('click', goHome);
+$('btn-cloud-pick-back').addEventListener('click', goHome);
+$('btn-help-back').addEventListener('click', goHome);
+$('btn-history-back').addEventListener('click', goHome);
+$('btn-settings-back').addEventListener('click', goHome);
+$('btn-progress-home').addEventListener('click', goHome);
 $('btn-back-select').addEventListener('click', () => show('step-select'));
-$('btn-cloud-back').addEventListener('click', () => show('step-home'));
+$('btn-cloud-back').addEventListener('click', goHome);
+$('btn-help').addEventListener('click', () => show('step-help'));
+$('btn-history').addEventListener('click', () => {
+  renderHistory();
+  show('step-history');
+});
+$('btn-settings').addEventListener('click', () => show('step-settings'));
+$('btn-last').addEventListener('click', replayLast);
+$('btn-dismiss-help').addEventListener('click', () => {
+  $('first-help').classList.add('hidden');
+  try {
+    localStorage.setItem(HELP_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+});
+try {
+  if (localStorage.getItem(HELP_KEY) === '1') $('first-help').classList.add('hidden');
+} catch {
+  /* ignore */
+}
+for (const input of document.querySelectorAll('input[name="text-size"]')) {
+  input.addEventListener('change', () => {
+    if (input.checked) applyTextSize(input.value);
+  });
+}
 $('btn-again').addEventListener('click', () => {
   state.confirm = null;
   state.allowContentAnalysis = false;
-  show('step-home');
+  goHome();
 });
 
 $('btn-use-testdata').addEventListener('click', () => {
@@ -489,14 +607,14 @@ $('btn-pick-folder').addEventListener('click', async () => {
   try {
     await pickFolder();
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 $('btn-add-folder').addEventListener('click', async () => {
   try {
     await pickFolder();
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -511,7 +629,7 @@ $('btn-pick-files').addEventListener('click', async () => {
     }
     renderChosen();
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -526,7 +644,7 @@ $('btn-pick-ref').addEventListener('click', async () => {
       renderChosen();
     }
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -544,8 +662,9 @@ dz.addEventListener('drop', async (e) => {
     if (file.path) paths.push(file.path);
   }
   if (!paths.length) {
-    alert(
-      'このブラウザではドロップした場所のフルパスが取れません。上の選択ボタンを使ってください。',
+    tell(
+      new Error('ここに置いただけでは場所が分かりません。'),
+      '上の「フォルダを選ぶ」を押してください。写真やファイルは消えていません。',
     );
     return;
   }
@@ -563,7 +682,7 @@ dz.addEventListener('drop', async (e) => {
     if (state.folders.length >= 2 && state.modeId === 'A') state.modeId = 'B';
     renderChosen();
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -580,7 +699,9 @@ $('btn-confirm').addEventListener('click', async () => {
       }),
     });
     if (!confirm.ok) {
-      alert((confirm.errors || []).join('\n') || '選択内容を確認してください');
+      tell(
+        new Error((confirm.errors || []).join('\n') || '選んだ場所を確認してください'),
+      );
       return;
     }
     state.confirm = confirm;
@@ -614,7 +735,7 @@ $('btn-confirm').addEventListener('click', async () => {
     `;
     show('step-confirm');
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -656,7 +777,7 @@ $('btn-run').addEventListener('click', async () => {
     show('step-progress');
     startPoll();
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -664,7 +785,7 @@ $('btn-cancel').addEventListener('click', async () => {
   try {
     await api('/api/job/cancel', { method: 'POST', body: JSON.stringify({}) });
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
@@ -681,28 +802,47 @@ $('btn-protect').addEventListener('click', async () => {
     $('protect-label').value = '';
     await loadResults(state.lastScanRunId);
   } catch (err) {
-    alert(String(err.message || err));
+    tell(err);
   }
 });
 
+function paintProgress(job) {
+  const place =
+    (state.folders && state.folders[0]) ||
+    (state.files && state.files[0]) ||
+    '選んだ場所';
+  $('progress-place').textContent = `調べている場所: ${place}`;
+  const message = String(job?.message || '準備しています')
+    .replace(/SHA-256/gi, '同じ内容')
+    .replace(/ピクセル/g, '見た目');
+  $('progress-msg').textContent = message;
+  const start = job?.startedAt ? Date.parse(job.startedAt) : state.progressStarted;
+  const sec = Number.isFinite(start)
+    ? Math.max(0, Math.floor((Date.now() - start) / 1000))
+    : 0;
+  $('progress-elapsed').textContent = `経過時間: ${Math.floor(sec / 60)}分${sec % 60}秒`;
+}
+
 function startPoll() {
   if (state.pollTimer) clearInterval(state.pollTimer);
+  state.progressStarted = Date.now();
   state.pollTimer = setInterval(async () => {
     try {
       const job = await api('/api/job');
-      $('progress-bar').style.width = `${job.progress || 0}%`;
-      $('progress-msg').textContent = job.message || '';
+      paintProgress(job);
       if (!job.running) {
         clearInterval(state.pollTimer);
         state.pollTimer = null;
-        // done ≠ error/cancelled (strict)
         if (job.phase === 'cancelled' || job.phase === 'error') {
-          alert(job.message || job.error || '終了しました');
+          tell(
+            new Error(job.message || job.error || '調査を中断しました'),
+            '写真やファイルは消えていません。ホームへ戻って、もう一度選べます。',
+          );
           show('step-confirm');
           return;
         }
         if (job.phase !== 'done') {
-          alert(job.message || '予期しない終了状態です');
+          tell(new Error(job.message || '調査が途中で止まりました'));
           show('step-confirm');
           return;
         }
@@ -711,7 +851,8 @@ function startPoll() {
         show('step-results');
       }
     } catch (err) {
-      $('progress-msg').textContent = String(err.message || err);
+      $('progress-msg').textContent =
+        '画面の更新に失敗しました。調査はそのまま続いています。写真やファイルは消えていません。';
     }
   }, 600);
 }
@@ -721,11 +862,10 @@ async function loadResults(scanRunId) {
   const data = await api(`/api/results${q}`);
   const cap = data.capacity?.capacitySeparated;
   $('result-summary').innerHTML = [
-    ['確定できそうな節約', fmtSize(cap?.reclaimable?.confirmed ?? cap?.confirmed)],
-    ['同じ内容（SHA）', fmtSize(cap?.reclaimable?.shaExact ?? cap?.shaExact)],
-    ['同じ見た目（ピクセル）', fmtSize(cap?.reclaimable?.pixelExact ?? cap?.pixelExact)],
-    ['似ている（参考・未確定）', fmtSize(cap?.reclaimable?.similar ?? cap?.similar)],
-    ['守っている容量', fmtSize(cap?.protectedLogicalBytes)],
+    ['完全に同じファイル（まだ消しません）', fmtSize(cap?.reclaimable?.confirmed ?? cap?.confirmed)],
+    ['見た目が一致する写真（参考）', fmtSize(cap?.reclaimable?.pixelExact ?? cap?.pixelExact)],
+    ['似ている写真（参考・未確定）', fmtSize(cap?.reclaimable?.similar ?? cap?.similar)],
+    ['大切なファイル', fmtSize(cap?.protectedLogicalBytes)],
   ]
     .map(
       ([label, value]) =>
@@ -737,29 +877,42 @@ async function loadResults(scanRunId) {
   const review = data.recommendations?.reviewOnly || [];
   const groups = [
     ...rec.map((r) => ({
-      kind: 'おすすめ（同じ内容・残すファイルあり）',
+      kind: '完全に同じファイル',
       level: 'L3',
       members: [r.keep, ...(r.removeCandidates || [])].filter(Boolean),
       potential_bytes: r.potentialBytes,
-      recommendNote: '実行はまだできません（確認のみ）',
+      recommendNote: '残す候補があります。まだ消しません',
+      keepName: r.keep?.name || '',
     })),
-    ...(data.duplicates?.l3 || []).map((g) => ({ ...g, kind: '同じ内容' })),
+    ...(rec.length
+      ? []
+      : (data.duplicates?.l3 || []).map((g) => ({ ...g, kind: '完全に同じファイル' }))),
     ...review
       .filter((r) => r.kind === 'pixel_exact' || r.kind === 'similar')
       .slice(0, 30)
       .map((r) => ({
         kind:
           r.kind === 'pixel_exact'
-            ? '同じ見た目（確認のみ）'
-            : '似ている写真（確認のみ）',
+            ? '見た目が一致する写真'
+            : '似ている写真',
         level: 'L4',
         members: r.members || [],
         potential_bytes: r.potentialBytes,
         confidence: r.confidence,
+        recommendNote:
+          r.kind === 'pixel_exact'
+            ? '見た目の参考です。消してよい量ではありません'
+            : '似ているだけです。消してよい量ではありません',
       })),
-    ...(data.duplicates?.l1 || []).map((g) => ({ ...g, kind: '名前と大きさの候補' })),
+    ...(rec.length
+      ? []
+      : (data.duplicates?.l1 || []).slice(0, 8).map((g) => ({
+          ...g,
+          kind: '確認が必要なもの',
+        }))),
   ];
 
+  state.comparePairs = [];
   $('result-groups').innerHTML = groups.length
     ? groups
         .map((g) => {
@@ -770,36 +923,42 @@ async function loadResults(scanRunId) {
           const bId = b?.file_id ?? b?.id;
           const canCompare =
             g.level === 'L4' && a && b && aId && bId && data.scanRunId;
+          if (canCompare) {
+            state.comparePairs.push({
+              aSrc: `/api/thumb?scanRunId=${encodeURIComponent(data.scanRunId)}&fileId=${encodeURIComponent(aId)}`,
+              bSrc: `/api/thumb?scanRunId=${encodeURIComponent(data.scanRunId)}&fileId=${encodeURIComponent(bId)}`,
+              aName: a.name || a.path || '左の写真',
+              bName: b.name || b.path || '右の写真',
+              aMeta: [a.path, a.protected ? '大切なファイル' : ''].filter(Boolean).join(' / '),
+              bMeta: [b.path, b.protected ? '大切なファイル' : ''].filter(Boolean).join(' / '),
+              reason: g.kind,
+            });
+          }
+          const pairIndex = canCompare ? state.comparePairs.length - 1 : -1;
           return `<article class="group">
             <h4>${escapeHtml(g.kind)}</h4>
-            <div class="meta">${members.length} 件 · 見込み ${fmtSize(g.potential_bytes)}${
+            <div class="meta">${members.length} 件 · 参考の容量 ${fmtSize(g.potential_bytes)}${
               g.recommendNote ? ` · ${escapeHtml(g.recommendNote)}` : ''
-            }</div>
+            }${g.keepName ? ` · 残す候補: ${escapeHtml(g.keepName)}` : ''}</div>
             <ul>${members
               .slice(0, 6)
-              .map((m) => `<li>${escapeHtml(m.name || m.path)}${m.protected ? '（守り中）' : ''}</li>`)
+              .map(
+                (m) =>
+                  `<li>${escapeHtml(m.name || m.path)}${m.protected ? '（大切なファイル）' : ''}</li>`,
+              )
               .join('')}</ul>
             ${
               canCompare
-                ? `<button type="button" class="compare-btn" data-sid="${escapeHtml(String(data.scanRunId))}" data-a="${escapeHtml(String(aId))}" data-b="${escapeHtml(String(bId))}" data-an="${escapeHtml(a.name || '')}" data-bn="${escapeHtml(b.name || '')}">ならべて見る</button>`
+                ? `<button type="button" class="btn-lg compare-btn" data-index="${pairIndex}">ならべて見る</button>`
                 : ''
             }
           </article>`;
         })
         .join('')
-    : '<p class="soft">見つかった候補はまだありません。</p>';
+    : '<p class="soft">同じファイルや似ている写真は見つかりませんでした。写真やファイルは消えていません。</p>';
 
   for (const btn of $('result-groups').querySelectorAll('.compare-btn')) {
-    btn.addEventListener('click', () => {
-      const sid = btn.dataset.sid;
-      const a = btn.dataset.a;
-      const b = btn.dataset.b;
-      $('compare').classList.remove('hidden');
-      $('compare-a').src = `/api/thumb?scanRunId=${encodeURIComponent(sid)}&fileId=${encodeURIComponent(a)}`;
-      $('compare-b').src = `/api/thumb?scanRunId=${encodeURIComponent(sid)}&fileId=${encodeURIComponent(b)}`;
-      $('compare-a-cap').textContent = btn.dataset.an || '';
-      $('compare-b-cap').textContent = btn.dataset.bn || '';
-    });
+    btn.addEventListener('click', () => showCompare(Number(btn.dataset.index) || 0));
   }
 
   const rules = data.protectRules || [];
@@ -813,9 +972,32 @@ async function loadResults(scanRunId) {
     : '<li>まだありません</li>';
 }
 
+function showCompare(index) {
+  const pair = state.comparePairs[index];
+  if (!pair) return;
+  state.compareIndex = index;
+  $('compare').classList.remove('hidden');
+  $('compare-a').src = pair.aSrc;
+  $('compare-b').src = pair.bSrc;
+  $('compare-a').classList.remove('zoomed');
+  $('compare-b').classList.remove('zoomed');
+  $('compare-a-cap').textContent = `${pair.aName} / ${pair.aMeta} / ${pair.reason}`;
+  $('compare-b-cap').textContent = `${pair.bName} / ${pair.bMeta}`;
+  $('compare-prev').disabled = index <= 0;
+  $('compare-next').disabled = index >= state.comparePairs.length - 1;
+  $('compare').scrollIntoView({ block: 'nearest' });
+}
+
+$('compare-prev').addEventListener('click', () => showCompare(state.compareIndex - 1));
+$('compare-next').addEventListener('click', () => showCompare(state.compareIndex + 1));
+$('compare-zoom').addEventListener('click', () => {
+  $('compare-a').classList.toggle('zoomed');
+  $('compare-b').classList.toggle('zoomed');
+});
+
 boot().catch((err) => {
   document.body.insertAdjacentHTML(
     'afterbegin',
-    `<p style="padding:1rem;color:#9a3b3b">起動エラー: ${escapeHtml(err.message || err)}</p>`,
+    `<p style="padding:1rem;color:#8a2424">画面を開けませんでした。写真やファイルは消えていません。もう一度アイコンから起動してください。（${escapeHtml(err.message || err)}）</p>`,
   );
 });
