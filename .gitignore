@@ -11,6 +11,13 @@ reports/*.json
 .env.*
 # Packaging output (binaries stay local — do not commit)
 dist/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/.idea/
+*.apk
+*.aab
 # keep testdata structure; ignore generated fixtures / accidental large blobs
 testdata/**/*.bin
 testdata/**/*.zip

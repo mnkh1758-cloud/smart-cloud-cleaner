@@ -2,7 +2,9 @@
 
 Windows のローカルアプリ。デスクトップのアイコンから、URL 欄のない専用画面が開く。調べる場所を選ぶまで調査は始まらない。実データの削除・移動・改名・実整理はしない。
 
-Apple 版と Android 版はまだ作っていない。方針は `docs/ai-development/roadmap.md`。
+Android 版は `mobile/android` の読み取り専用アプリです。Windows の画面には接続しません。選んだ写真とファイルだけを調べ、消しません。テスト用 APK の置き場所は `dist/release/android`（git には入れない）です。
+
+Apple 版のソースは `mobile/apple` です。この開発機には Mac が無いので、ビルドも実機確認もしていません。
 
 ## 起動
 
