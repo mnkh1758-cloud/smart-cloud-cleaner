@@ -6,6 +6,10 @@
 
 この開発機ではデバッグ APK のビルドまでです。エミュレーターと実機では起動していません。Google Play 用の署名ではありません。
 
+公開ファイル（ログイン不要）:
+
+https://github.com/mnkh1758-cloud/smart-cloud-cleaner/releases/download/v0.11.1/SmartCleaner-0.11.1-debug.apk
+
 生成物（git には入れない）:
 
 `dist/release/android/SmartCleaner-0.11.1-debug.apk`

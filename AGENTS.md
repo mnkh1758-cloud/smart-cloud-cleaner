@@ -3,7 +3,7 @@
 ## 目的
 
 利用者が選んだフォルダ／OneDrive の重複整理を支援するローカルツール。  
-Windows 版は専用アイコンから URL 欄のない専用ウィンドウで起動する。Android 版は `mobile/android` の読み取り専用アプリ。Apple 版は `mobile/apple` のソースのみで、Mac が無い間はビルドしない。  
+Windows 版は専用アイコンから URL 欄のない専用ウィンドウで起動する。Android 版は `mobile/android` の読み取り専用アプリ。Apple 版は `mobile/apple` の Xcode プロジェクトで、公開リポジトリの標準 macOS ランナーがシミュレーター向けにビルドする。署名は無効で、実機にはインストールできない。  
 実データの削除・移動・改名・実整理はしない。モバイル版を Windows の内部サーバーへ接続しない。
 
 ## 絶対禁止

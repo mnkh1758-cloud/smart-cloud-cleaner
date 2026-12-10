@@ -1,3 +1,16 @@
+# テスト結果（GOAL 07 FINAL / シミュレーター）
+
+2026-12-10: GitHub Actions の `apple-simulator`（run 48467724867、HEAD `440239d`）は **success**。Xcode 16.4、iOS Simulator 18.5、署名なし。
+
+- シミュレーター向けビルド: **PASS**
+- iPhone 16 Pro: 判定テスト 4、画面テスト 1、失敗 0。**TEST SUCCEEDED**
+- iPad Pro 11-inch (M4): 画面テスト 1、失敗 0。**TEST SUCCEEDED**
+- 実機用の署名済みファイル: 作っていない。iPhone / iPad 実機は **NOT RUN**
+- Android エミュレーターと実機: **NOT RUN**
+- 5万枚の実画像解析: **NOT RUN**（Android の 1,000 件は人工のメタデータ）
+- 70〜80代の本人による利用テスト: **NOT RUN**
+- 実整理: 無効
+
 # テスト結果（GOAL 07 FINAL）
 
 2026-12-10: Android 0.11.1 の判定ユニットテストは 5 passed / 0 failed。デバッグ APK をビルドした。エミュレーターと実機は **NOT RUN**。Apple の Xcode プロジェクトを追加し、署名なしのシミュレータービルドは GitHub Actions の標準 macOS ランナーで行う。実機用の署名済みファイルは作っていない。70〜80代の本人による利用テストは **NOT RUN**。実整理は無効。
